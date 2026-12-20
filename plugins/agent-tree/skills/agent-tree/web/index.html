@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>代理任务树 · Codex</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/ui.css"><script defer src="/ui.js"></script></head>
+<body>
+<header><div class="identity"><svg class="treeicon" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" aria-hidden="true"><path d="M12 8v4M5 16v-2a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2"/><rect x="9" y="2" width="6" height="6" rx="2"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/></svg><h1>代理任务树</h1></div><span id="connection" role="status">正在连接</span></header>
+<main id="tree-view">
+<section class="toolbar"><div class="context"><h2 id="chat">当前聊天</h2><p id="counts">正在读取代理状态…</p></div>
+<div class="switch" aria-label="显示方式"><button id="tree" aria-pressed="true">树图</button><button id="list" aria-pressed="false">列表</button></div></section>
+<p id="notice" role="status" hidden></p>
+<aside id="task-receipt" aria-live="polite" hidden>
+  <div><b id="receipt-title"></b><p id="receipt-info"></p></div>
+  <button type="button" id="receipt-link" hidden>查看</button>
+  <button type="button" id="receipt-close" aria-label="收起操作提示">×</button>
+</aside>
+<div id="viewport" aria-label="代理关系和任务" tabindex="0"><div id="bounds"><div id="stage">
+<svg id="edges" aria-hidden="true"></svg><div id="nodes"></div>
+</div></div></div>
+<section id="stream" aria-label="实时动态">
+<div class="stream-head">
+  <button id="stream-toggle" type="button" aria-expanded="true" aria-controls="feed">实时动态</button>
+  <span id="stream-agent" hidden></span>
+  <div id="stream-actions">
+    <button id="all-agents" type="button" hidden>全部代理</button>
+    <button id="tail" type="button" aria-controls="events" disabled>暂停滚动</button>
+  </div>
+</div>
+<div id="feed"><ol id="events" tabindex="0" aria-label="各代理最近的公开输出和活动"></ol><p id="empty-events">等待代理产生新活动…</p></div>
+</section>
+<footer><span id="time">等待首次同步</span><div id="zoom"><button id="smaller" aria-label="缩小" title="缩小">−</button><button id="reset" title="恢复默认大小">100%</button><button id="larger" aria-label="放大" title="放大">+</button></div></footer>
+</main>
+<section id="conversation" aria-labelledby="conversation-title" hidden>
+  <div class="conversation-toolbar">
+    <button type="button" id="back-to-tree">‹ 返回任务树</button>
+    <div class="context"><p id="conversation-role"></p><h2 id="conversation-title"></h2></div>
+    <button type="button" id="show-sent" hidden>查看委派</button>
+  </div>
+  <div id="conversation-scroll" tabindex="0" aria-label="对话记录">
+    <button type="button" id="earlier-messages" hidden>查看更早的消息</button>
+    <ol id="messages" aria-label="对话消息"></ol>
+    <p id="conversation-status" role="status"></p>
+  </div>
+  <div id="chat-actions" hidden>
+    <button type="button" id="chat-child">＋ 子代理</button>
+    <button type="button" id="chat-report">向上级汇报</button>
+    <button type="button" id="chat-direct">发指令</button>
+  </div>
+</section>
+<dialog id="assignment" aria-labelledby="assign-heading">
+  <form id="assign-form">
+    <div class="assign-head">
+      <h2 id="assign-heading">添加子代理</h2>
+      <button type="button" id="assign-close" aria-label="关闭任务面板">×</button>
+    </div>
+    <div class="assign-route"><span id="route-start"></span><i aria-hidden="true">→</i><strong id="route-end"></strong></div>
+    <p id="route-detail"></p>
+    <div id="assign-edit">
+      <div class="assign-modes" aria-label="任务操作" role="group">
+        <button type="button" data-op="spawn">加子代理</button>
+        <button type="button" data-op="direct">发指令</button>
+        <button type="button" data-op="report">向上汇报</button>
+      </div>
+      <p id="run-note" hidden><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3v14M4 5c0 8 5 8 11 8m-3-3 3 3-3 3"/></svg><span id="run-explanation"></span></p>
+      <label id="assign-title-line">名称 <span>选填</span><input id="assign-title" maxlength="36" autocomplete="off" placeholder="如「测试助手」"></label>
+      <label class="assign-body"><span id="assign-label">让它做什么</span><textarea id="assign-text" rows="5" maxlength="4000" required autocomplete="off"></textarea></label>
+      <p class="assign-tips"><span id="assign-hint"></span><span id="assign-count">0 / 4000</span></p>
+      <section id="work-context" hidden aria-label="任务背景">
+        <div id="auto-choice" hidden>
+          <label for="auto-background" class="switch-row">
+            <span>自动带入相关背景</span>
+            <input id="auto-background" type="checkbox" role="switch" aria-describedby="background-count" checked>
+          </label>
+          <div class="background-tools">
+            <span id="background-count" aria-live="polite"></span>
+            <button id="background-expand" type="button" aria-expanded="false" aria-controls="background-list" hidden>查看</button>
+            <button id="background-refresh" type="button" aria-label="刷新背景" title="读取最新公开消息">
+              <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 7a7 7 0 1 0 .2 5.2M16.5 2.5V7H12"/></svg>
+            </button>
+          </div>
+          <div id="background-list" role="group" aria-label="将带入子任务的相关背景" hidden></div>
+        </div>
+        <div class="source-line">
+          <span id="source-title">引用上级回答</span>
+          <button type="button" id="source-edit" aria-controls="source-chooser" aria-expanded="false">换一段</button>
+          <button type="button" id="source-remove" aria-label="取消引用">取消引用</button>
+        </div>
+        <p id="source-preview" aria-live="polite"></p>
+        <div id="source-chooser" hidden>
+          <select id="source-list" aria-label="选择一条公开回答"></select>
+          <textarea readonly id="source-content" rows="5" aria-label="选取要引用的原文"></textarea>
+          <div class="source-buttons">
+            <button type="button" id="source-part" disabled>只引用选中部分</button>
+            <button type="button" id="source-all">引用整段</button>
+          </div>
+          <p id="source-help" aria-live="polite"></p>
+        </div>
+      </section>
+      <section id="watch-choice" hidden>
+        <label for="watch-child">
+          <span>让直属上级跟进并纠偏</span>
+          <input id="watch-child" type="checkbox" role="switch" aria-describedby="watch-info" checked>
+        </label>
+        <p id="watch-info"></p>
+      </section>
+    </div>
+    <div id="assign-review" hidden>
+      <p id="assign-summary"></p>
+      <details><summary>查看完整指令</summary><textarea id="assign-prompt" readonly aria-label="完整指令"></textarea></details>
+      <p id="delivery-note"></p>
+    </div>
+    <p id="assign-error" role="alert" hidden></p>
+    <div class="assign-bottom">
+      <button type="button" id="assign-back">取消</button>
+      <button type="button" id="assign-copy" hidden>复制指令</button>
+      <button type="button" id="assign-queue" hidden>加入队列</button>
+      <button type="submit" id="assign-submit">核对任务</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="details"><div class="detailhead"><span id="detailrole"></span><button id="close" aria-label="关闭详情">×</button></div><h2 id="detailname"></h2><dl id="fields"></dl></dialog>
+</body></html>

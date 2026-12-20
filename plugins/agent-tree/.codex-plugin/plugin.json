@@ -1,0 +1,57 @@
+{
+  "name": "agent-tree",
+  "version": "1.12.0",
+  "description": "在 Codex 侧栏查看代理关系、工具用途与实时进度，直接派发子任务、追加要求和向上汇报。",
+  "mcpServers": "./.mcp.json",
+  "hooks": {
+    "hooks": {
+      "PostToolUse": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "agent_tree",
+              "tool": "agent_tree_progress_hook",
+              "input": {
+                "session_id": "${session_id}",
+                "turn_id": "${turn_id}",
+                "hook_event_name": "${hook_event_name}"
+              },
+              "timeout": 2
+            }
+          ]
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "agent_tree",
+              "tool": "agent_tree_progress_hook",
+              "input": {
+                "session_id": "${session_id}",
+                "turn_id": "${turn_id}",
+                "hook_event_name": "${hook_event_name}"
+              },
+              "timeout": 2
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "interface": {
+    "displayName": "代理任务树",
+    "shortDescription": "查看实时任务树，直接创建、跟进和纠正子任务",
+    "longDescription": "新增子代理时，根据任务选取近期公开要求和回答，可在启动前检查、删减或关闭。子任务独立开工，直属上级可跟进进度、纠正偏差。自动同步需要在 Codex 的 Hooks 设置中信任两项事件。",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Interactive"
+    ],
+    "brandColor": "#69d4e2",
+    "logo": "./assets/tree.svg",
+    "composerIcon": "./assets/tree.svg"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "agent_tree": {
+      "command": "python",
+      "args": [
+        "-I",
+        "-B",
+        "-X",
+        "utf8",
+        "./skills/agent-tree/scripts/chat.py",
+        "serve"
+      ],
+      "env_vars": [
+        "CODEX_HOME",
+        "CODEX_SQLITE_HOME",
+        "CODEX_APP_RUNTIME_CLI_PATH"
+      ],
+      "cwd": "."
+    }
+  }
+}

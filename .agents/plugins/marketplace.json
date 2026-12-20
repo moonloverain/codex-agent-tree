@@ -1,0 +1,20 @@
+{
+  "name": "codex-agent-tree",
+  "interface": {
+    "displayName": "Codex Agent Tree"
+  },
+  "plugins": [
+    {
+      "name": "agent-tree",
+      "source": {
+        "source": "local",
+        "path": "./plugins/agent-tree"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
