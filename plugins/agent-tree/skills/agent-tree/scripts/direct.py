@@ -184,7 +184,7 @@ class Session:
         self.reader.start()
 
     def handshake(self):
-        self.call("initialize", dict(clientInfo=dict(name="agent_tree", title="Agent Tree", version="1.12.0"),
+        self.call("initialize", dict(clientInfo=dict(name="agent_tree", title="Agent Tree", version="1.12.1"),
                                      capabilities=dict(experimentalApi=True)))
         self.send(dict(method="initialized", params={}))
 
@@ -327,7 +327,7 @@ class Claim:
             self.handle = None
 
 
-def check_idle(monitor, ident):
+def check_idle(monitor, ident, *, require_empty=False):
     from monitor import connect, db_file
     path = db_file(monitor.dbhome, "thread_history")
     if not path:
@@ -337,6 +337,8 @@ def check_idle(monitor, ident):
                             order by rollout_ordinal desc limit 1""", (ident,)).fetchone()
     # An empty named child can survive a rejected first turn. Resume it only
     # after the live-claim check and app-server's independent idle check.
+    if require_empty and row:
+        raise ValueError("这张卡片已有执行记录。请刷新后给原任务追加指令，未重复启动。")
     if row and str(row[0]).lower() not in ("completed", "failed", "interrupted", "cancelled"):
         raise ValueError("原任务仍在运行或尚未同步。请在启动它的任务树里追加指令。")
 
@@ -367,12 +369,15 @@ class Tasks:
         from monitor import connect
         selected, req = plan["agentId"], plan["requestId"]
         spawn = plan["operation"] == "spawn"
+        initial = bool(plan.get("initial"))
         if not spawn and (plan["operation"] != "direct" or not plan.get("independent")):
             raise ValueError("请在独立子代理上追加指令。")
         if not spawn:
             with self.lock:
                 active = self.live.get(selected)
             if active and not active.finished.is_set():
+                if initial:
+                    raise ValueError("这张卡片已经开工，未重复发送。")
                 try:
                     import time
                     with active.guide_lock:
@@ -395,7 +400,7 @@ class Tasks:
                 if not spawn and links.link(selected) != (plan["parentId"], plan["startRequest"]):
                     raise ValueError("原子任务归属已变化，请刷新后再试。")
             if not spawn:
-                check_idle(monitor, selected)
+                check_idle(monitor, selected,require_empty=initial)
             check_provider(monitor.home)
             session = Session(cli, monitor)
             session.handshake()
@@ -443,9 +448,11 @@ class Tasks:
             from excerpts import task_context
             parent=selected if spawn else plan["parentId"]
             first=req if spawn else plan["startRequest"]
-            supervised=plan.get("supervise",False) if spawn else supervision.subscribed(monitor,child,first)
-            if supervised and not supervision.linked(monitor,parent,child,first):
-                raise ValueError("无法确认上级和子任务属于同一账号与分支，未发送。")
+            supervised=plan.get("supervise",False) if spawn or initial else supervision.subscribed(monitor,child,first)
+            if not supervision.linked(monitor,parent,child,first):
+                raise ValueError("子任务归属已变化，未发送。请刷新任务树。")
+            if initial:
+                recheck()
             task_data=task_context(dict(plan,supervise=supervised))
             try:
                 state = session.submit(req, plan["prompt"],context=task_data)

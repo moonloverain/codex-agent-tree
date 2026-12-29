@@ -168,7 +168,7 @@ def open_plugin():
      cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
      creationflags=subprocess.CREATE_NO_WINDOW)
  plugin_timeout=threading.Timer(80,plugin.kill);plugin_timeout.daemon=True;plugin_timeout.start()
- assert rpc('initialize',{})['serverInfo']['version']=='1.12.0'
+ assert rpc('initialize',{})['serverInfo']['version']=='1.12.1'
  assert 'run_agent_tree_task' in {t['name'] for t in rpc('tools/list',{})['tools']}
 
 def close_plugin():

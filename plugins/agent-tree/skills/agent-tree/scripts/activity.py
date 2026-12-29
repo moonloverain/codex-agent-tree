@@ -5,7 +5,7 @@ import re
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from actions import (arguments, item_purpose, item_summary, norm, outcome, patch_summary,
+from actions import (arguments, item_purpose, item_summary, leaf, norm, outcome, patch_summary,
                      progress_goal, raw_outcome, short_tool, source_header, tool_purpose,
                      tool_summary, wrapper_summary)
 
@@ -101,6 +101,35 @@ class Activity:
     recent: list = field(default_factory=list)
     purpose: str=""
     purpose_source: str=""
+    started: int=0
+    final: str=""
+    changes: dict = field(default_factory=dict)
+
+    def track_changes(self, changes, at, phase):
+        """Keep at most 24 typed paths per turn. Never parse a diff, tool output or command."""
+        if isinstance(changes,dict):
+            entries=((key,value) for key,value in changes.items() if isinstance(value,dict))
+        elif isinstance(changes,list):
+            entries=((c.get("path"),c) for c in changes if isinstance(c,dict))
+        else:
+            return
+        for path,c in entries:
+            kind=c.get("kind")
+            move=kind if isinstance(kind,dict) else c
+            for name in (path,move.get("movePath") or move.get("move_path")):
+                if not isinstance(name,str) or len(name)>1024 or not leaf(name):
+                    continue
+                if name in self.changes and self.changes[name][0]>at:
+                    continue
+                if phase not in ("成功","已完成","进行中"):
+                    self.changes.pop(name,None)
+                    continue
+                if name not in self.changes and len(self.changes)>=24:
+                    oldest=min(self.changes,key=lambda key:self.changes[key][0])
+                    if self.changes[oldest][0]>at:
+                        continue
+                    self.changes.pop(oldest)
+                self.changes[name]=(at,phase)
 
 @dataclass
 class Call:
@@ -274,6 +303,8 @@ class Tail:
         if label not in ("运行终端命令","修改文件","调用未命名工具") or not call.label:
             call.label=label
         phase=outcome(item,completed)
+        if norm(item.get("type"))=="filechange":
+            self.value.track_changes(item.get("changes"),at,phase)
         call.native_done=completed and phase!="进行中"
         return self.show_call(at,call,phase)
 
@@ -300,6 +331,9 @@ class Tail:
                 start=max(self.offset,info.st_size-WINDOW)
                 if start>self.offset:
                     self.calls.clear()
+                    self.events.clear()
+                    self.deliveries.clear()
+                    self.value=Activity()
                     self.goal,self.goal_at="",0
                 if start>=info.st_size: return self.value
                 stream.seek(start)
@@ -334,12 +368,15 @@ class Tail:
                 self.deliveries.append((at,a,b))
             return
         if cat=="event_msg" and k in ("task_started","turn_started"):
+            if p.get("turn_id") and q.turn==p["turn_id"] and q.started:
+                return
             if q.turn != p.get("turn_id") or not self.events:
                 self.events.clear()
+                self.deliveries.clear()
                 self.calls.clear()
                 self.goal,self.goal_at="",0
                 self.record(at, "state", "开始处理")
-            self.value=Activity("running",at,"分析请求",task=q.task,turn=p.get("turn_id",""))
+            self.value=Activity("running",at,"分析请求",task=q.task,turn=p.get("turn_id",""),started=at)
             return
         if p.get("turn_id") and q.turn and p["turn_id"]!=q.turn: return
         if cat=="event_msg" and k in ("task_complete","turn_complete","turn_completed","turn_aborted","turn_failed","task_failed"):
@@ -370,23 +407,29 @@ class Tail:
         progress=""
         if cat=="event_msg" and k in ("item_started","item_completed"):
             activity=item_label(kind)
+            if kind=="agentmessage" and (p.get("channel") in ("analysis","summary") or item.get("channel") in ("analysis","summary")):
+                return
             if kind=="agentmessage" and item.get("phase")=="commentary":
                 q.note=content_text(item.get("content")) or q.note
             if kind=="agentmessage" and item.get("phase") in ("commentary","final_answer"):
                 progress=clip(item.get("text"), 1600) or content_text(item.get("content"), 1600)
-        if cat=="event_msg" and k=="agent_message" and p.get("phase") in ("commentary","final_answer"):
+        if cat=="event_msg" and k=="agent_message" and p.get("phase") in ("commentary","final_answer") and p.get("channel") in (None,"commentary","final"):
             progress=clip(p.get("message"), 1600)
             if p.get("phase")=="commentary" and progress:
                 q.note=clip(progress)
         if cat=="response_item":
             if k=="reasoning": activity="分析请求"
             elif k=="message" and p.get("role")=="assistant":
+                if p.get("channel") not in (None,"commentary","final"): return
                 activity="回复中"
                 if p.get("phase")=="commentary": q.note=content_text(p.get("content")) or q.note
                 if p.get("phase") in ("commentary","final_answer") and p.get("channel") != "analysis":
                     progress=content_text(p.get("content"), 1600)
         if progress:
+            if (item.get("phase") if kind=="agentmessage" else p.get("phase"))=="final_answer":
+                q.final=clip(progress,420)
             self.record(at, "message", progress)
+            q.when=at
         elif activity and activity not in ("分析请求", "回复中"):
             self.record(at, "activity", activity)
         if activity:

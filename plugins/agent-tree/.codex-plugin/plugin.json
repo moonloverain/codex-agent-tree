@@ -1,6 +1,6 @@
 {
   "name": "agent-tree",
-  "version": "1.12.0",
+  "version": "1.12.1",
   "description": "在 Codex 侧栏查看代理关系、工具用途与实时进度，直接派发子任务、追加要求和向上汇报。",
   "mcpServers": "./.mcp.json",
   "hooks": {

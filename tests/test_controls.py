@@ -354,5 +354,53 @@ class ControlsTest(unittest.TestCase):
         self.assertNotIn("DO_NOT_EXPOSE",json.dumps(graph))
         self.assertEqual(len([e for e in graph["events"] if e["kind"]=="receipt"]),1)
         self.assertEqual([e['agent'] for e in self.m.build(self.a)["events"] if e['kind']=="receipt"],[self.a])
+        def restart(node):
+            with (messages/(node+".jsonl")).open('a',encoding='utf8') as stream:
+                stream.write(json.dumps(dict(type="event_msg",timestamp="2026-12-18T10:00:01Z",
+                    payload=dict(type="task_started",turn_id=str(uuid4()))))+"\n")
+        restart(self.b)
+        self.assertFalse(any(n.get("reportedAt") for n in self.m.build()["nodes"]))
+        restart(self.a)
+        self.assertFalse(any(e["kind"]=="receipt" for e in self.m.build()["events"]))
+
+    def test_edit_overlap_and_public_result(self):
+        import time
+        at=int(time.time()*1000)-5000
+        sessions=self.home/"sessions"
+        sessions.mkdir()
+        self.modify("alter table threads add column cwd text",())
+        def write(key,delta,kind,**kw):
+            path=sessions/(key+".jsonl")
+            with path.open("a",encoding="utf8") as stream:
+                stream.write(json.dumps(dict(timestamp=at+delta,type="event_msg",payload=dict(type=kind,**kw)))+"\n")
+        for index,(key,cwd,path) in enumerate([(self.root,r"D:\app","src/main.py"),(self.a,r"D:\app",r"d:\APP\src\MAIN.py"),(self.b,r"D:\other","src/main.py")]):
+            self.modify("update threads set cwd=?,rollout_path=? where id=?",(cwd,str(sessions/(key+".jsonl")),key))
+            write(key,0,"task_started",turn_id=str(uuid4()))
+            write(key,100,"patch_apply_end",call_id="c",success=True,changes={path:{"type":"update","diff":"PRIVATE_DIFF"}})
+        g=self.m.build()
+        self.assertEqual(g["overlaps"],[{"file":"main.py","agents":[self.root,self.a]}])
+        self.assertNotIn("PRIVATE_DIFF",str(g))
+        write(self.root,200,"agent_message",phase="final_answer",channel="analysis",message="PRIVATE_THOUGHT")
+        write(self.root,300,"agent_message",phase="final_answer",message="测试全部通过 password=HIDDEN_CREDENTIAL")
+        write(self.root,400,"patch_apply_end",call_id="bad",success=False,changes={"failed.txt":{"type":"add"}})
+        write(self.root,500,"turn_completed")
+        g=self.m.build()
+        self.assertEqual(g["overlaps"],[])
+        root=g["nodes"][0]
+        self.assertEqual(root["started"],at)
+        self.assertEqual(root["files"],["main.py"])
+        self.assertIn("测试全部通过",root["result"])
+        for secret in ("PRIVATE_THOUGHT","HIDDEN_CREDENTIAL",r"D:\app"):
+            self.assertNotIn(secret,str(g))
+        write(self.root,600,"task_started",turn_id=str(uuid4()))
+        self.assertNotIn("result",self.m.build()["nodes"][0])
+
+    def test_paths_must_have_an_unambiguous_base(self):
+        from monitor import edit_key
+        self.assertIsNone(edit_key("main.py",None))
+        self.assertIsNone(edit_key("D:local.py",r"D:\app"))
+        self.assertEqual(edit_key(r".\src\a.py",r"\\?\D:\app"),edit_key("d:/app/src/a.py",None))
+        self.assertNotEqual(edit_key("src/a.py","/tmp/One"),edit_key("src/a.py","/tmp/one"))
+        self.assertNotEqual(edit_key("a.py","D:/one"),edit_key("a.py","D:/two"))
 
 if __name__=="__main__":unittest.main()

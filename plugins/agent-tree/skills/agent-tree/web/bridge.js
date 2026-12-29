@@ -158,7 +158,8 @@ window.agentTreeHost = (() => {
       const proof=plan.background;
       if (args.background || proof || selected.length) {
         const byKey=new Map((proof?.parts || []).map(item=>[item?.key,item]));
-        if (args.operation!=="spawn" || !args.background || !proof || proof.snapshot!==args.background.snapshot ||
+        if (!(args.operation==="spawn" || (args.operation==="direct" && args.initial_request)) ||
+            !args.background || !proof || proof.snapshot!==args.background.snapshot ||
             !Array.isArray(proof.parts) || !selected.length || selected.length>6 ||
             selected.length!==args.background.keys.length ||
             selected.some((item,i)=>item.key!==args.background.keys[i] ||
@@ -167,6 +168,8 @@ window.agentTreeHost = (() => {
       }
       if (plan.delivery!=="independent" || plan.agentId!==args.agent_id || plan.requestId!==args.request_id ||
           plan.focus!==args.focus || plan.operation!==args.operation || plan.prompt!==args.message ||
+          Boolean(args.initial_request)!==Boolean(plan.initial) ||
+          (args.initial_request && (plan.startRequest!==args.initial_request || args.operation!=="direct")) ||
           Boolean(plan.supervise)!==Boolean(args.supervise) || plan.reference?.key!==args.reference?.key ||
           plan.reference?.sourceId!==args.reference?.sourceId || plan.reference?.text!==args.reference?.text ||
           !(args.operation==="spawn" || (args.operation==="direct" && plan.independent)))

@@ -19,7 +19,7 @@ const awaitPlacement = async (p,kind) => {
     return buttons.length===1 && buttons[0].getClientRects().length>0 && buttons[0].dataset.placement===expected;
   },kind);
   const check=await status(p);
-  assert.equal(check.version,8);
+  assert.equal(check.version,9);
   assert.equal(check.instances,1);
   assert.equal(check.treeButton,true);
   assert.ok(check.iconOnly && check.labelled && check.iconWidth===16);
@@ -261,6 +261,24 @@ try {
   await showTree(failure,true);
   assert.deepEqual(await pressTree(),{closed:1,reopened:0,retried:0});
   console.log('PASS thread navigation cancels an in-progress reopen');
+  const first='60000000-0000-4777-8000-000000000001';
+  const other='60000000-0000-4777-8000-000000000002';
+  await p.evaluate(focus=>{
+    document.body.insertAdjacentHTML('afterbegin','<div data-sidebar-archive-list><div data-app-action-sidebar-thread-row data-app-action-sidebar-thread-active="true" data-app-action-sidebar-thread-host-id="local" data-app-action-sidebar-thread-id="local:'+focus+'"></div></div>');
+  },first);
+  assert.equal(await p.evaluate(()=>window['codex-local-tree-launcher'].waitForFocus(null)),first);
+  for(const tone of ['waiting','error','running','done']){
+    await p.evaluate(({first,tone})=>window['codex-local-tree-launcher'].setSignal(first,tone,2),{first,tone});
+    const report=await status(p);
+    assert.equal(report.signal,tone);
+    assert.ok(report.iconOnly && report.instances===1);
+  }
+  const changed=p.evaluate(first=>window['codex-local-tree-launcher'].waitForFocus(first),first);
+  await p.locator('[data-app-action-sidebar-thread-row]').evaluate((el,id)=>el.dataset.appActionSidebarThreadId=id,other);
+  assert.equal(await changed,other);
+  await p.evaluate(first=>window['codex-local-tree-launcher'].setSignal(first,'error',1),first);
+  assert.equal((await status(p)).signal,null);
+  console.log('PASS signal stays inside the icon, stale result dropped on switch');
 } finally {
   await browser.close();
 }

@@ -99,8 +99,15 @@ def make_plan(monitor,data,excerpts=None):
             p=expected
     independent=bool(info.get("independent"))
     operation=data["operation"]
-    if type(data.get("supervise",False)) is not bool or (operation!="spawn" and any(k in data for k in ("supervise","reference","background"))):
-        raise ValueError("只有新子代理可以指定引用和上级跟进。")
+    initial="initial_request" in data
+    if initial:
+        if (operation!="direct" or not independent or parent not in paths or
+            uuid_text(data["initial_request"])!=info.get("start_request") or info.get("first_user_message")):
+            raise ValueError("这张卡片的归属或执行状态已变化，请刷新任务树。")
+        from direct import check_idle
+        check_idle(monitor,selected,require_empty=True)
+    if type(data.get("supervise",False)) is not bool or (not initial and operation!="spawn" and any(k in data for k in ("supervise","reference","background"))):
+        raise ValueError("只有首次启动子代理时可以指定引用和上级跟进。")
     plan=dict(focus=focus,agentId=selected,requestId=request,operation=operation,
               path=path,childPath=None,parentId=parent,independent=independent,
               startRequest=info.get("start_request"),title=name,background=None)
@@ -112,15 +119,23 @@ def make_plan(monitor,data,excerpts=None):
             raise ValueError("当前分支层级太深，请选择更上一级的代理。")
         if any(r[4].get("agent_path")==child_path or r[4].get("start_request")==request for r in rows):
             raise ValueError("这次任务已有子代理，请打开它继续下达指令。")
+        plan["childPath"]=child_path
+    if operation=="spawn" or initial:
+        # An old, empty card has its own destination. Its context is selected
+        # from its verified parent exactly as when adding a new child.
+        source=data
+        if initial:
+            plan["initial"]=True
+            source=dict(data,agent_id=parent,operation="spawn")
         if "reference" in data:
             if excerpts is None or not data["reference"]:
                 raise ValueError("请重新选择引用。")
-            plan["reference"]=excerpts.resolve(monitor,data)
+            plan["reference"]=excerpts.resolve(monitor,source)
         if "background" in data:
             if excerpts is None:
                 raise ValueError("请先读取相关背景。")
-            plan["background"]=excerpts.resolve_background(monitor,data)
-        plan.update(childPath=child_path,delivery="independent",prompt=task,supervise=data.get("supervise",False))
+            plan["background"]=excerpts.resolve_background(monitor,source)
+        plan.update(delivery="independent",prompt=task,supervise=data.get("supervise",False))
         return plan
     if independent:
         if operation=="direct":
@@ -222,7 +237,7 @@ def enqueue(cli,home,plan):
                 return item["result"]
         raise OSError("No response")
     try:
-        rpc("initialize",dict(clientInfo=dict(name="agent_tree",title="Agent Tree",version="1.12.0"),
+        rpc("initialize",dict(clientInfo=dict(name="agent_tree",title="Agent Tree",version="1.12.1"),
                               capabilities=dict(experimentalApi=True)),1)
         rpc("initialized",{})
         params=dict(threadId=recipient,clientUserMessageId=plan["requestId"],

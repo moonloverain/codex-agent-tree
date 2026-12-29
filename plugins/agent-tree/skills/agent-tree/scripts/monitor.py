@@ -1,5 +1,8 @@
 """Build a read-only view of one Codex agent family on this computer."""
 import json
+import ntpath
+import posixpath
+import re
 import os
 import sqlite3
 import time
@@ -8,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 from activity import Activity, Tail, WINDOW, WORDS, clip, item_label, norm, public_purpose, stamp
-from actions import item_purpose, item_summary, outcome, progress_goal
+from actions import item_purpose, item_summary, leaf, outcome, progress_goal
 from direct import Links, child_slug
 
 MAX_NODES = 256
@@ -22,7 +25,7 @@ def connect(path):
     conn.execute("pragma query_only=1")
     return conn
 
-def stored_actions(db, ident, turn, limit):
+def stored_actions(db, ident, turn, limit, *, activity=None):
     # Project small, typed fields in SQLite. stdout, diffs, tool results and
     # reasoning bodies can be large and are never copied into the feed.
     rows=list(db.execute("""
@@ -62,6 +65,8 @@ def stored_actions(db, ident, turn, limit):
         when=stamp(row["completed_at_ms"] or row["created_at_ms"])
         if label and when:
             phase=outcome(item,row["completed_at_ms"] is not None or norm(row["status"]) in ("completed","failed","declined","interrupted"))
+            if activity and row["item_type"]=="fileChange":
+                activity.track_changes(item.get("changes"),when,phase)
             event={"when":when,"kind":"activity","text":f"{label} · {phase}"}
             purpose=public_purpose(item_purpose(item))
             if purpose:
@@ -108,11 +113,14 @@ def disk_activity(db,ident,live=None):
                        where thread_id=? order by rollout_ordinal desc limit 1""",(ident,)).fetchone()
     if not turn: return Activity()
     state=STATES.get(norm(turn["status"]),"unknown")
-    result=Activity(state,stamp(turn["completed_at"] or turn["started_at"]),WORDS[state],turn=turn["turn_id"])
+    result=Activity(state,stamp(turn["completed_at"] or turn["started_at"]),WORDS[state],turn=turn["turn_id"],
+                    started=stamp(turn["started_at"]))
     # On live polls the JSONL reader normally already has the typed actions.
     items=db.execute("""select item_type,created_at_ms,completed_at_ms,
+                      json_extract(item_json,'$.phase') as phase,
                       case when item_type='userMessage' then substr(json_extract(item_json,'$.content[0].text'),1,600)
-                           when item_type='agentMessage' and json_extract(item_json,'$.phase')='commentary'
+                           when item_type='agentMessage' and json_extract(item_json,'$.phase') in ('commentary','final_answer')
+                             and coalesce(json_extract(item_json,'$.channel'),'final') in ('commentary','final')
                            then substr(json_extract(item_json,'$.text'),1,600) end as visible_text
                       from thread_items where thread_id=? and turn_id=? order by rollout_ordinal desc limit 32""",
                      (ident,turn["turn_id"]))
@@ -124,10 +132,12 @@ def disk_activity(db,ident,live=None):
             result.when=max(result.when,stamp(item["completed_at_ms"] or item["created_at_ms"]))
             if state=="running": result.activity=item_label(kind) or result.activity
         if kind=="userMessage" and not result.task: result.task=clip(item["visible_text"])
-        if kind=="agentMessage" and not result.note: result.note=clip(item["visible_text"])
+        if kind=="agentMessage" and item["phase"]=="final_answer":
+            result.final=result.final or clip(item["visible_text"],420)
+        elif kind=="agentMessage" and not result.note: result.note=clip(item["visible_text"])
     has_live=live is not None and live.turn==result.turn
     if live is None or (result.when>live.when and (not has_live or item_label(latest_kind))):
-        result.recent=list(stored_actions(db,ident,result.turn,1 if has_live else 32))
+        result.recent=list(stored_actions(db,ident,result.turn,1 if has_live else 32,activity=result))
         if result.recent and state=="running" and result.recent[0]["when"]==result.when:
             result.activity=result.recent[0]["text"]
             result.purpose=result.recent[0].get("purpose","")
@@ -177,12 +187,33 @@ def packed_tail(path, ident, cached):
         pass
     return tail
 
+def edit_key(path,cwd):
+    """Compare paths lexically. Do not touch user files, resolve links or send full paths."""
+    def clean(s):
+        return s.removeprefix("\\\\?\\") if isinstance(s,str) else ""
+    path,cwd=clean(path),clean(cwd)
+    if not path or any(c in path for c in "\r\n\0*$?<>|") or path.startswith(("\\\\","//","~")):
+        return None
+    win=r"^[a-zA-Z]:[\\/]"
+    if re.match(win,path):
+        return ntpath.normcase(ntpath.normpath(path))
+    if path.startswith("/"):
+        return posixpath.normpath(path)
+    if ntpath.splitdrive(path)[0] or path.startswith("\\"):
+        return None
+    if re.match(win,cwd):
+        return ntpath.normcase(ntpath.normpath(ntpath.join(cwd,path)))
+    if cwd.startswith("/") and not cwd.startswith("//"):
+        return posixpath.normpath(posixpath.join(cwd,path))
+
+
 class Monitor:
     def __init__(self,ident,home=None,dbhome=None):
         self.focus=str(UUID(ident))
         self.home=Path(home or os.environ.get("CODEX_HOME") or Path.home()/".codex").resolve()
         self.dbhome=Path(dbhome or os.environ.get("CODEX_SQLITE_HOME") or self.home)
         self.tails={}
+        self.turns={}
         self.transcripts = OrderedDict()
         self.state_path=db_file(self.dbhome,"state")
         self.history_path=db_file(self.dbhome,"thread_history")
@@ -190,6 +221,7 @@ class Monitor:
 
     def family(self,db):
         links=Links(db)
+        cwd="cwd" if any(r[1]=="cwd" for r in db.execute("pragma table_info(threads)")) else "null as cwd"
         root=self.focus
         ancestors=set()
         while root not in ancestors and len(ancestors)<MAX_NODES:
@@ -204,7 +236,7 @@ class Monitor:
             ident,parent,edge,depth=queue.popleft()
             if ident in seen: continue
             seen.add(ident)
-            row=db.execute("""select id,rollout_path,name,title,agent_path,agent_nickname,agent_role,first_user_message,archived
+            row=db.execute(f"""select id,rollout_path,name,title,agent_path,agent_nickname,agent_role,first_user_message,archived,{cwd}
                               from threads where id=?""",(ident,)).fetchone()
             if not row and not parent: raise ValueError("本机索引中还没有这条聊天。")
             info=dict(row) if row else {}
@@ -261,6 +293,21 @@ class Monitor:
         def result(page):
             if sidebar:
                 page["agentCount"] = len(family)
+                if row.get("independent"):
+                    from supervision import annotate
+                    # Refresh delivery metadata for the open child without
+                    # reading every sibling or fetching another chat.
+                    page["review"]=None
+                    node=dict(id=agent_id,parent=parent,independent=True,startRequest=row.get("start_request"))
+                    try:
+                        if self.history_path:
+                            with closing(connect(self.history_path)) as db:
+                                latest=db.execute("select turn_id from thread_turns where thread_id=? order by rollout_ordinal desc limit 1",(agent_id,)).fetchone()
+                            if latest: self.turns[agent_id]=latest[0]
+                        annotate(self,{"nodes":[node]})
+                        page["review"]=node.get("review")
+                    except (OSError,sqlite3.Error,ValueError):
+                        pass
             return page
         history = self.transcripts.get(agent_id)
         if history is None:
@@ -318,6 +365,9 @@ class Monitor:
             except sqlite3.Error: pass
         nodes=[]
         events=[]
+        edits={}
+        now_ms=int(time.time()*1000)
+        self.turns={}
         try:
             for ident,parent,edge,depth,row in rows:
                 path=self.recording_path(row.get("rollout_path"))
@@ -337,9 +387,12 @@ class Monitor:
                     if child_id and routes.get(ident)==to:
                         incoming[child_id]=max(at,incoming.get(child_id,0))
                 q=durable if durable.when>live.when else live
+                same_turn=bool(live.turn and live.turn==durable.turn)
+                self.turns[ident]=q.turn
+                started=q.started or (live.started if same_turn else 0)
                 state=q.state
-                leaf=(row.get("agent_path") or "").rstrip("/").split("/")[-1]
-                label=clip(row.get("name")) or clip(row.get("title")) or clip(leaf,72) or clip(row.get("agent_nickname"),72)
+                agent_name=(row.get("agent_path") or "").rstrip("/").split("/")[-1]
+                label=clip(row.get("name")) or clip(row.get("title")) or clip(agent_name,72) or clip(row.get("agent_nickname"),72)
                 task=q.task or (durable.task if live.turn and live.turn==durable.turn else "")
                 if row.get("independent") and task.startswith("【任务树 · 直属上级纠偏】"):
                     task=clip(row.get("first_user_message"))
@@ -365,6 +418,19 @@ class Monitor:
                 node=dict(id=ident,parent=parent,depth=depth,route=routes.get(ident),label=label or ("子代理" if parent else "当前聊天"),
                                   role=clip(row.get("agent_role"),42),task=task,state=state,activity=activity,
                                   note=q.note,updated=q.when)
+                if started and started<=q.when:
+                    node["started"]=started
+                changes={**live.changes,**durable.changes} if same_turn and q is durable else q.changes
+                if state=="done":
+                    answer=q.final or (live.final if same_turn else "")
+                    if answer: node["result"]=answer
+                    files=list(dict.fromkeys(leaf(path) for path,(_,phase) in changes.items() if phase in ("成功","已完成")))
+                    if files: node["files"]=files[:8]
+                if state=="running":
+                    for edited,(at,phase) in changes.items():
+                        if not 0<=now_ms-at<120000: continue
+                        key=edit_key(edited,row.get("cwd"))
+                        if key: edits.setdefault(key,{})[ident]=leaf(edited)
                 if row.get("independent"):
                     node["independent"]=True
                     node["startRequest"]=row["start_request"]
@@ -377,14 +443,24 @@ class Monitor:
                 nodes.append(node)
         finally:
             if hist: hist.close()
+        overlaps=[]
+        for group in edits.values():
+            if len(group)>1:
+                overlaps.append(dict(file=next(iter(group.values())),agents=list(group)))
+        indexed={n["id"]:n for n in nodes}
         for node in nodes:
             received=incoming.get(node["id"])
-            if not received:
+            parent=indexed.get(node["parent"])
+            if not received or not parent:
+                continue
+            # A receipt belongs to this pair only until either agent starts a new turn.
+            if any((self.turns.get(peer["id"]) and not peer.get("started")) or
+                   received<peer.get("started",0) for peer in (node,parent)):
                 continue
             node["reportedAt"]=received
             if event_agent_id in (None,node["id"],node["parent"]):
                 events.append(dict(when=received,agent=event_agent_id or node["id"],kind="receipt",
                     text="直属上级已收到消息" if event_agent_id!=node["parent"] else "收到子代理消息 · "+node["label"]))
         events.sort(key=lambda event: event["when"], reverse=True)
-        return dict(root=rows[0][0], focus=self.focus, nodes=nodes, events=events[:40],
+        return dict(root=rows[0][0], focus=self.focus, nodes=nodes, events=events[:40],overlaps=overlaps[:16],
                     eventAgent=event_agent_id, limitReached=len(nodes)>=MAX_NODES)

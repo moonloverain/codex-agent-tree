@@ -4,15 +4,23 @@
 <body>
 <header><div class="identity"><svg class="treeicon" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" aria-hidden="true"><path d="M12 8v4M5 16v-2a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2"/><rect x="9" y="2" width="6" height="6" rx="2"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/></svg><h1>代理任务树</h1></div><span id="connection" role="status">正在连接</span></header>
 <main id="tree-view">
-<section class="toolbar"><div class="context"><h2 id="chat">当前聊天</h2><p id="counts">正在读取代理状态…</p></div>
+<section class="toolbar"><div class="context"><h2 id="chat">当前聊天</h2><div id="counts" role="group" aria-label="按状态筛选">正在读取代理状态…</div></div>
 <div class="switch" aria-label="显示方式"><button id="tree" aria-pressed="true">树图</button><button id="list" aria-pressed="false">列表</button></div></section>
+<section id="filters" aria-label="筛选任务" hidden>
+  <input type="search" id="find-task" aria-label="搜索代理或任务" placeholder="搜索代理或任务" autocomplete="off" maxlength="100">
+  <button id="attention" type="button" aria-pressed="false" hidden>待处理</button>
+  <button id="fold-done" type="button" aria-pressed="false">收起完成</button>
+  <button id="unfold" type="button" hidden>展开全部</button>
+</section>
+<div id="matches" hidden><span></span><button id="clear-filters" type="button">清除筛选</button></div>
+<button id="overlap" type="button" hidden></button>
 <p id="notice" role="status" hidden></p>
 <aside id="task-receipt" aria-live="polite" hidden>
   <div><b id="receipt-title"></b><p id="receipt-info"></p></div>
   <button type="button" id="receipt-link" hidden>查看</button>
   <button type="button" id="receipt-close" aria-label="收起操作提示">×</button>
 </aside>
-<div id="viewport" aria-label="代理关系和任务" tabindex="0"><div id="bounds"><div id="stage">
+<div id="viewport" aria-label="代理关系和任务" aria-description="树图内滚动滚轮缩放，拖动空白处平移，按住 Alt 滚动可以上下浏览" tabindex="0"><div id="bounds"><div id="stage">
 <svg id="edges" aria-hidden="true"></svg><div id="nodes"></div>
 </div></div></div>
 <section id="stream" aria-label="实时动态">
@@ -26,7 +34,7 @@
 </div>
 <div id="feed"><ol id="events" tabindex="0" aria-label="各代理最近的公开输出和活动"></ol><p id="empty-events">等待代理产生新活动…</p></div>
 </section>
-<footer><span id="time">等待首次同步</span><div id="zoom"><button id="smaller" aria-label="缩小" title="缩小">−</button><button id="reset" title="恢复默认大小">100%</button><button id="larger" aria-label="放大" title="放大">+</button></div></footer>
+<footer><span id="time">等待首次同步</span><div id="zoom"><button id="smaller" aria-label="缩小" title="缩小">−</button><button id="reset" title="点击恢复 100% 并回中 · 滚轮缩放 · 拖动空白处平移">100%</button><button id="larger" aria-label="放大" title="放大">+</button></div></footer>
 </main>
 <section id="conversation" aria-labelledby="conversation-title" hidden>
   <div class="conversation-toolbar">
@@ -34,9 +42,15 @@
     <div class="context"><p id="conversation-role"></p><h2 id="conversation-title"></h2></div>
     <button type="button" id="show-sent" hidden>查看委派</button>
   </div>
+  <div id="conversation-modes" role="group" aria-label="记录类型">
+    <button type="button" id="talk" aria-pressed="true">对话</button>
+    <button type="button" id="exchange" aria-pressed="false">沟通</button>
+    <span id="delivery-info" hidden>投递记录不能证明已读或已执行</span>
+  </div>
   <div id="conversation-scroll" tabindex="0" aria-label="对话记录">
     <button type="button" id="earlier-messages" hidden>查看更早的消息</button>
     <ol id="messages" aria-label="对话消息"></ol>
+    <ol id="timeline" aria-label="公开沟通记录" hidden></ol>
     <p id="conversation-status" role="status"></p>
   </div>
   <div id="chat-actions" hidden>
@@ -116,5 +130,7 @@
     </div>
   </form>
 </dialog>
-<dialog id="details"><div class="detailhead"><span id="detailrole"></span><button id="close" aria-label="关闭详情">×</button></div><h2 id="detailname"></h2><dl id="fields"></dl></dialog>
+<dialog id="details"><div class="detailhead"><span id="detailrole"></span><button id="close" aria-label="关闭详情">×</button></div><h2 id="detailname"></h2><dl id="fields"></dl>
+  <div id="detail-actions"><button id="view-answer" type="button">查看原对话</button><button id="continue-task" type="button">继续任务</button></div>
+</dialog>
 </body></html>

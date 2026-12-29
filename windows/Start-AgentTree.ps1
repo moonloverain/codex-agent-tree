@@ -56,7 +56,7 @@ $app = Get-AgentTreeDesktop
 $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 $major = & $node -p "process.versions.node.split('.')[0]"
 if ($LASTEXITCODE -ne 0 -or [int]$major -lt 22) { throw 'Node.js 22 or later required.' }
-foreach ($module in 'window-watch.mjs','tree-button.mjs','window-ui.mjs') {
+foreach ($module in 'window-watch.mjs','tree-button.mjs','tree-signal.mjs','window-ui.mjs') {
     & $node --check (Join-Path $PSScriptRoot $module)
     if ($LASTEXITCODE -ne 0) { throw "Invalid module: $module" }
 }

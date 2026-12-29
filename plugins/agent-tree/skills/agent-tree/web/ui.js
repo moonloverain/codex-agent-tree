@@ -1,7 +1,30 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const stateWords = {running:"运行中",waiting:"等待输入",quiet:"等待新活动",done:"已完成",stopped:"已中断",error:"失败",unknown:"暂无状态"};
+const stateWords = {waiting:"等待输入",pending:"待启动",error:"失败",running:"运行中",quiet:"等待新活动",stopped:"已中断",done:"已完成",unknown:"暂无状态"};
 const roleName = n => n.independent ? "独立子代理" : n.parent ? "子代理" : "主代理";
+const awaitingTask = n => n.independent && n.state==="unknown" && !n.task && !n.updated;
+const stateOf = n => awaitingTask(n) ? "pending" : n.state in stateWords ? n.state : "unknown";
+const stateText = n => stateWords[stateOf(n)];
+const needsHelp = n => ["waiting","pending","error"].includes(stateOf(n)) ||
+  ["unknown","stale","closed","declined","expired"].includes(n.review?.outcome) ||
+  (n.review?.access==="review" && !n.review.offered);
+const folded = new Set();
+let statusFilter="", hideDone=false, visibleNodes=[], branchSize=new Map(), riskIndex=0;
+const isFiltering=()=>!!(statusFilter || $("find-task").value.trim());
+function elapsed(ms) {
+  const seconds=Math.max(0,Math.floor(ms/1000)),minutes=Math.floor(seconds/60);
+  return minutes>=60 ? Math.floor(minutes/60)+" 小时 "+minutes%60+" 分" :
+    minutes ? minutes+" 分 "+seconds%60+" 秒" : seconds+" 秒";
+}
+function timing(n) {
+  const finished=["done","error","stopped"].includes(n.state);
+  const duration=n.started && n.updated>=n.started ?
+    (finished?"耗时 ":"已过 ")+elapsed((finished?n.updated:Date.now())-n.started) : "";
+  const last=n.updated ? (finished ? localTime(n.updated) : Date.now()-n.updated<5000 ?
+    "刚刚活动" : elapsed(Date.now()-n.updated)+"前活动") : "";
+  return [duration,last].filter(Boolean).join(" · ");
+}
+const directLabel = n => n.independent ? (awaitingTask(n) ? "启动任务" : "直接发送") : n.parent ? "主聊转交" : "发给主聊";
 function purposeLabel(source) {
   return source === "objective" ? "当前目标" : source === "batch" ? "本组目的" : "目的";
 }
@@ -57,12 +80,14 @@ function progressLabel(n) {
 function updateDetails() {
   const n = byId.get(selected);
   if (!n) return;
-  const key = JSON.stringify([n.id,n.parent,n.label,n.task,n.state,n.purpose,n.purposeSource,n.activity,n.note,n.updated,n.review]);
+  const key = JSON.stringify([n.id,n.parent,n.label,n.task,n.state,n.purpose,n.purposeSource,n.activity,n.note,n.updated,n.review,n.result,n.files,n.reportedAt,n.started,n.route]);
   if ($("fields").renderKey === key) return;
   $("fields").renderKey = key;
   $("detailrole").textContent = roleName(n);
   $("detailname").textContent = n.label;
-  const rows = [["直属上级",byId.get(n.parent)?.label],["代理路径",n.route],["任务",readableTask(n)],[purposeLabel(n.purposeSource),n.purpose === readableTask(n) ? "" : n.purpose],["状态",stateWords[n.state]],["最近活动",n.activity],["最近进度",n.note],["上次活动",localTime(n.updated,true)]];
+  const rows = [["直属上级",byId.get(n.parent)?.label],["代理路径",n.route],["任务",readableTask(n)],[purposeLabel(n.purposeSource),n.purpose === readableTask(n) ? "" : n.purpose],["状态",stateText(n)],["公开答复",n.result],["文件变更",n.files?.join("、")],["最近活动",n.activity],["最近进度",n.note],["本轮开始",n.started && localTime(n.started,true)],["上次活动",localTime(n.updated,true)],["上级收件",n.reportedAt && localTime(n.reportedAt,true)+" · 不代表已读"]];
+  $("continue-task").hidden=!window.agentTreeHost || !n.route || n.state!=="done";
+  $("continue-task").textContent=n.independent ? "继续任务" : n.parent ? "主聊转交" : "发给主聊";
   if (n.review) {
     rows.push(["上级跟进",progressLabel(n)]);
     const delay=firstSyncTime(n.review);
@@ -89,7 +114,8 @@ function makeCard(id) {
   detail.setAttribute("aria-haspopup","dialog");
   const body = el("span","cardbody"), meta = el("span","meta");
   meta.append(el("span","kind"), el("span","alias"), el("span","state"));
-  body.append(meta,el("span","task"),el("span","card-purpose"),el("span","card-receipt"));
+  body.append(meta,el("span","task"),el("span","card-purpose"),el("span","card-result"),
+    el("span","card-files"),el("span","card-receipt"),el("span","card-time"));
   const bar = el("span","bar");
   bar.append(el("i"),el("span","activity"));
   detail.append(body,bar);
@@ -113,7 +139,14 @@ function makeCard(id) {
     btn.onclick=()=>openAssignment(id,op);
   }
   actions.append(create,direct,follow,open);
-  card.append(detail,actions);
+  const fold=el("button","node-fold");
+  fold.type="button";
+  fold.onclick=()=>{
+    if (folded.has(id)) folded.delete(id); else folded.add(id);
+    paintTree();
+    fold.focus({preventScroll:true});
+  };
+  card.append(detail,fold,actions);
   return card;
 }
 function updateCard(card, n) {
@@ -124,19 +157,30 @@ function updateCard(card, n) {
   if (n.purpose && status.startsWith(n.purpose)) status = status.slice(n.purpose.length).replace(/^\s*·\s*/, "");
   const alias = n.role || (n.task ? n.label : "");
   const following = eventAgentId === n.id;
-  const key = JSON.stringify([role, n.label, task, alias, n.state, status, following, n.purpose, n.purposeSource,n.route,n.parent,graph.controls?.version,n.reportedAt,n.review]);
+  const clock=card.querySelector(".card-time"), text=timing(n);
+  if (clock.textContent!==text) clock.textContent=text;
+  clock.hidden=!text;
+  const size=branchSize.get(n.id)||0;
+  const key = JSON.stringify([role, n.label, task, alias, stateOf(n), status, following, n.purpose, n.purposeSource,n.route,n.parent,graph.controls?.version,n.reportedAt,n.review,n.result,n.files,size,folded.has(n.id),isFiltering()]);
   if (card.renderKey === key) return false;
   card.renderKey = key;
   card.dataset.root = String(!n.parent);
   card.dataset.independent = String(!!n.independent);
   card.dataset.followed = String(following);
-  card.dataset.state = n.state;
-  card.querySelector(".state").textContent = stateWords[n.state] || stateWords.unknown;
+  card.dataset.state = stateOf(n);
+  card.querySelector(".state").textContent = stateText(n);
+  const fold=card.querySelector(".node-fold");
+  fold.hidden=!size || isFiltering();
+  fold.textContent=(folded.has(n.id) ? "▸ " : "▾ ")+size;
+  fold.setAttribute("aria-expanded",String(!folded.has(n.id)));
+  fold.title=(folded.has(n.id) ? "展开" : "折叠")+"「"+n.label+"」的 "+size+" 个下级";
+  fold.setAttribute("aria-label",fold.title);
   const detail = card.querySelector(".node-detail"), follow = card.querySelector(".node-follow");
   detail.title = task;
-  detail.setAttribute("aria-label",[role,n.label,stateWords[n.state],"查看详情"].join("，"));
+  detail.setAttribute("aria-label",[role,n.label,stateText(n),"查看详情"].join("，"));
   card.querySelector(".node-chat").setAttribute("aria-label", "打开对话 · " + role + " · " + n.label);
-  for (const [cls,label] of [[".node-child","添加子代理"],[".node-direct","发指令"]]) {
+  card.querySelector(".node-direct").textContent=directLabel(n);
+  for (const [cls,label] of [[".node-child","添加子代理"],[".node-direct",directLabel(n)]]) {
     const btn=card.querySelector(cls);
     btn.hidden=!window.agentTreeHost;
     btn.disabled=Boolean(graph.controls && !n.route);
@@ -147,9 +191,16 @@ function updateCard(card, n) {
   card.querySelector(".alias").textContent = alias === task ? "" : alias;
   card.querySelector(".task").textContent = task;
   const purpose = card.querySelector(".card-purpose");
-  purpose.hidden = !n.purpose || n.purpose === task || n.state === "done";
-  purpose.textContent = n.purpose || "";
-  purpose.title = n.purpose || "";
+  const progress=n.purpose || (n.state==="running" ? n.note : "");
+  purpose.hidden = !progress || progress === task || n.state === "done";
+  purpose.textContent = progress || "";
+  purpose.title = progress || "";
+  const result=card.querySelector(".card-result");
+  result.hidden=!n.result;
+  result.textContent=n.result ? "结果 · "+n.result : "";
+  const files=card.querySelector(".card-files");
+  files.hidden=!n.files?.length;
+  files.textContent=n.files?.length ? "变更 · "+n.files.join("、") : "";
   const delivery=card.querySelector(".card-receipt");
   delivery.hidden=!n.reportedAt && !n.review;
   delivery.textContent=n.review ? progressLabel(n) : n.reportedAt ? "↗ 上级已收到消息 · "+localTime(n.reportedAt,true) : "";
@@ -163,13 +214,103 @@ function updateCard(card, n) {
   follow.setAttribute("aria-pressed", String(following));
   return true;
 }
+function filterTree(status=statusFilter) {
+  if (!graph) return;
+  statusFilter=status;
+  riskIndex=0;
+  paintTree();
+  layout(true);
+}
+function renderFilters() {
+  const stats=new Map();
+  for(const n of graph.nodes) stats.set(stateOf(n),(stats.get(stateOf(n))||0)+1);
+  const counts=$("counts"), key=JSON.stringify([[...stats],statusFilter,graph.nodes.length]);
+  if(counts.renderKey!==key){
+    counts.renderKey=key;
+    const make=(k,text)=>{
+      const button=el("button","state",text);
+      button.type="button";
+      button.dataset.state=k;
+      button.setAttribute("aria-pressed",String(k===statusFilter));
+      button.onclick=()=>filterTree(k===statusFilter?"":k);
+      return button;
+    };
+    const all=make("","主 1 · 子 "+(graph.nodes.length-1));
+    all.title="全部 "+graph.nodes.length+" 个代理";
+    all.setAttribute("aria-label",all.title+"，主代理 1 个，子代理 "+(graph.nodes.length-1)+" 个");
+    counts.replaceChildren(all);
+    for(const k of Object.keys(stateWords)) if(stats.has(k) || statusFilter===k)
+      counts.append(make(k,(stats.get(k)||0)+" "+stateWords[k]));
+    counts.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest",inline:"nearest"});
+  }
+  const help=graph.nodes.filter(needsHelp).length;
+  $("filters").hidden=graph.nodes.length<2 && !help && !isFiltering();
+  $("attention").hidden=!help && statusFilter!=="attention";
+  $("attention").textContent="待处理 "+help;
+  $("attention").setAttribute("aria-pressed",String(statusFilter==="attention"));
+  $("fold-done").setAttribute("aria-pressed",String(hideDone));
+  $("fold-done").textContent=hideDone?"显示完成":"收起完成";
+  $("fold-done").hidden=(!stats.has("done") && !hideDone) || isFiltering();
+  $("unfold").hidden=!folded.size || isFiltering();
+  $("matches").hidden=!isFiltering();
+  $("matches").firstElementChild.textContent=visibleNodes.length ? "显示 "+visibleNodes.length+" / "+graph.nodes.length+" 个代理" : "没有符合条件的代理";
+  const alerts=graph.overlaps||[];
+  $("overlap").hidden=!alerts.length;
+  $("overlap").textContent=alerts.length ? "近期改动同一文件 · "+alerts[0].file+(alerts.length>1?" 等 "+alerts.length+" 项":"")+"  ›" : "";
+  $("overlap").title=alerts.map(o=>o.file+" · "+o.agents.map(id=>byId.get(id)?.label).join("、")).join("\n");
+}
+$("find-task").oninput=()=>filterTree();
+$("attention").onclick=()=>{ $("find-task").value=""; filterTree(statusFilter==="attention"?"":"attention"); };
+$("clear-filters").onclick=()=>{ $("find-task").value=""; filterTree(""); };
+$("fold-done").onclick=()=>{ hideDone=!hideDone; filterTree(); };
+$("unfold").onclick=()=>{ folded.clear(); hideDone=false; filterTree(); };
+$("overlap").onclick=()=>{
+  if(!graph?.overlaps?.length)return;
+  const ids=[...new Set(graph.overlaps.flatMap(o=>o.agents))];
+  const id=ids[riskIndex++%ids.length];
+  $("find-task").value=""; statusFilter=""; hideDone=false;
+  for(let n=byId.get(id); n; n=byId.get(n.parent)) folded.delete(n.id);
+  paintTree();
+  const target=cards.get(id);
+  target?.scrollIntoView({block:"center",inline:"center"});
+  target?.querySelector(".node-detail").focus({preventScroll:true});
+};
 function paintTree() {
-  const topology = JSON.stringify(graph.nodes.map(n => [n.id, n.parent]));
+  const query=$("find-task").value.trim().toLowerCase();
+  const filtering=isFiltering(), children=new Map();
+  for(const id of folded) if(!byId.has(id)) folded.delete(id);
+  branchSize.clear();
+  const completed=new Set();
+  // The service returns parents before children. Only hide a completed branch
+  // when none of its descendants still needs attention or is active.
+  const retained=new Set();
+  for(const n of [...graph.nodes].reverse()){
+    if(n.parent) {
+      branchSize.set(n.parent,(branchSize.get(n.parent)||0)+1+(branchSize.get(n.id)||0));
+      if(n.state==="done" && !needsHelp(n) && !retained.has(n.id)) completed.add(n.id);
+      else retained.add(n.parent);
+    }
+  }
+  visibleNodes=[];
+  const included=new Set();
+  for(const n of graph.nodes){
+    if(filtering){
+      if(statusFilter && !(statusFilter==="attention" ? needsHelp(n) : stateOf(n)===statusFilter))continue;
+      if(query && ![n.label,n.role,n.task,n.purpose,n.route].some(x=>x?.toLowerCase().includes(query)))continue;
+    }else if(n.parent && (!included.has(n.parent) || folded.has(n.parent) || (hideDone && completed.has(n.id))))continue;
+    included.add(n.id);
+    visibleNodes.push(n);
+    if(!children.has(n.parent))children.set(n.parent,[]);
+    children.get(n.parent).push(n);
+  }
+  renderFilters();
+  const topology = JSON.stringify(visibleNodes.map(n => [n.id, n.parent]));
   let changed = false;
-  for (const n of graph.nodes) {
+  for (const n of visibleNodes) {
     if (!cards.has(n.id)) cards.set(n.id, makeCard(n.id));
     if (updateCard(cards.get(n.id), n)) changed = true;
   }
+  for (const id of cards.keys()) if (!byId.has(id)) cards.delete(id);
   if (topology === topologyKey) {
     if (changed) layout();
     return;
@@ -177,11 +318,6 @@ function paintTree() {
   topologyKey = topology;
   naturalWidth = 0;
   const active = document.activeElement;
-  const children = new Map();
-  for (const n of graph.nodes) {
-    if (!children.has(n.parent)) children.set(n.parent,[]);
-    children.get(n.parent).push(n);
-  }
   function branch(n) {
     const box=el("div","branch");
     box.append(cards.get(n.id));
@@ -192,8 +328,12 @@ function paintTree() {
     }
     return box;
   }
-  nodes.replaceChildren(branch(byId.get(graph.root)));
-  for (const id of cards.keys()) if (!byId.has(id)) cards.delete(id);
+  const roots=visibleNodes.filter(n=>!included.has(n.parent));
+  nodes.replaceChildren(...roots.map(branch));
+  if(!roots.length) {
+    edges.replaceChildren();
+    for(const name of ["width","height"]) $("bounds").style[name]="";
+  }
   if (nodes.contains(active)) active.focus({preventScroll:true});
   layout(!positioned);
 }
@@ -207,11 +347,65 @@ function restoreMode(focus) {
     if (saved === "tree" || saved === "list") manualMode = saved;
   } catch { /* Some embedded views only allow in-memory preferences. */ }
 }
-function pickMode(next) {
-  if (!graph) return;
+function rememberMode(next) {
   manualMode = next;
   try { sessionStorage.setItem(layoutKey, next); } catch { /* Retain it in this panel. */ }
+}
+function pickMode(next) {
+  if (!graph) return;
+  rememberMode(next);
   layout(true);
+}
+const minZoom=.3, maxZoom=2, bounds=$("bounds");
+let margins=null, wheelFrame=0, wheelTarget=null, pan=null;
+function zoomControls() {
+  $("reset").textContent=Math.round(scale*100)+"%";
+  $("smaller").disabled=scale<=minZoom;
+  $("larger").disabled=scale>=maxZoom;
+}
+// Include just enough space around the scaled content for the point under
+// the cursor to stay in place, even when the tree is smaller than its frame.
+function frameStage(w,h,anchor=null) {
+  const list=mode==="list", z=list ? 1 : scale;
+  const vw=viewport.clientWidth, vh=viewport.clientHeight;
+  const width=w*z, height=h*z;
+  if(anchor){
+    const keepX=Math.min(64,width/2,vw/2), keepY=Math.min(40,height/2,vh/2);
+    anchor.x=Math.max(keepX-width,Math.min(vw-keepX,anchor.x));
+    anchor.y=Math.max(keepY-height,Math.min(vh-keepY,anchor.y));
+    margins={
+      left:Math.max(24,anchor.x), top:Math.max(12,anchor.y),
+      right:Math.max(24,vw-width-anchor.x), bottom:Math.max(24,vh-height-anchor.y)
+    };
+  }
+  const inset=margins || {left:list?16:Math.max(24,(vw-width)/2),
+    top:list?16:Math.max(12,Math.min(100,(vh-height)/2)),right:list?16:24,bottom:list?16:24};
+  stage.style.transform="scale("+z+")";
+  stage.style.left=inset.left+"px";
+  stage.style.top=inset.top+"px";
+  bounds.style.width=Math.ceil(Math.max(vw,inset.left+width+inset.right))+"px";
+  bounds.style.height=Math.ceil(Math.max(vh,inset.top+height+inset.bottom))+"px";
+  if(anchor)viewport.scrollTo(inset.left-anchor.x,inset.top-anchor.y);
+  zoomControls();
+}
+function cancelWheel(){
+  if(wheelFrame)cancelAnimationFrame(wheelFrame);
+  wheelFrame=0;wheelTarget=null;
+}
+function zoomAt(next,clientX,clientY) {
+  if(mode!=="tree" || !graph || !nodes.firstElementChild || !viewport.clientWidth)return;
+  next=Math.max(minZoom,Math.min(maxZoom,Math.round(next*1000)/1000));
+  if(next===scale)return;
+  const frame=viewport.getBoundingClientRect(),before=stage.getBoundingClientRect();
+  const px=clientX ?? frame.left+viewport.clientWidth/2;
+  const py=clientY ?? frame.top+viewport.clientHeight/2;
+  const ratio=next/scale;
+  const x=before.left-frame.left+(1-ratio)*Math.max(0,Math.min(before.width,px-before.left));
+  const y=before.top-frame.top+(1-ratio)*Math.max(0,Math.min(before.height,py-before.top));
+  if(manualMode!=="tree")rememberMode("tree");
+  scale=next;
+  // SVG and cards share the same transform. No edge rebuild per wheel tick.
+  frameStage(nodes.offsetWidth,nodes.offsetHeight,{x,y});
 }
 function layout(center=false) {
   if (!graph || !nodes.firstElementChild || !viewport.clientWidth) return;
@@ -239,19 +433,16 @@ function layout(center=false) {
   $("zoom").style.visibility=list ? "hidden" : "visible";
   const z=list ? 1 : scale;
   stage.style.width=list ? Math.max(0,viewport.clientWidth-32)+"px" : "max-content";
-  stage.style.transform="scale("+z+")";
   const w=nodes.offsetWidth, h=nodes.offsetHeight;
-  const pad=list?16:24, left=Math.max(pad,(viewport.clientWidth-w*z)/2);
-  const top=list?16:Math.max(12,Math.min(100,(viewport.clientHeight-h*z)/2));
-  stage.style.left=left+"px"; stage.style.top=top+"px";
-  $("bounds").style.width=Math.ceil(Math.max(viewport.clientWidth,w*z+2*pad))+"px";
-  $("bounds").style.height=Math.ceil(Math.max(viewport.clientHeight,h*z+top+pad))+"px";
+  const recenter=center || !positioned || previousMode!==mode;
+  if(recenter){cancelWheel();margins=null;}
+  frameStage(w,h);
   edges.replaceChildren();
   if (!list) {
     const origin=stage.getBoundingClientRect(), cards=new Map();
     for (const c of nodes.querySelectorAll(".node")) cards.set(c.dataset.id,c.getBoundingClientRect());
     edges.setAttribute("viewBox","0 0 "+w+" "+h);
-    for (const n of graph.nodes) {
+    for (const n of visibleNodes) {
       if (!n.parent || !cards.has(n.parent)) continue;
       const p=cards.get(n.parent),c=cards.get(n.id);
       const x1=(p.left+p.width/2-origin.left)/z, x2=(c.left+c.width/2-origin.left)/z;
@@ -266,10 +457,8 @@ function layout(center=false) {
       }
     }
   }
-  if(center || !positioned || previousMode !== mode) { viewport.scrollLeft=(viewport.scrollWidth-viewport.clientWidth)/2; viewport.scrollTop=0; }
+  if(recenter) { viewport.scrollLeft=(viewport.scrollWidth-viewport.clientWidth)/2; viewport.scrollTop=0; }
   positioned=true;
-  $("reset").textContent=Math.round(scale*100)+"%";
-  $("smaller").disabled=scale<=0.6; $("larger").disabled=scale>=1.6;
 }
 function showNotice(s) { $("notice").textContent=s; $("notice").hidden=!s; }
 function hasFeedSelection() {
@@ -306,7 +495,7 @@ function openFeed(open) {
 function chooseAgent(id) {
   const previous = byId.get(eventAgentId);
   eventAgentId = id;
-  for (const n of [previous, byId.get(id)]) if (n) updateCard(cards.get(n.id), n);
+  for (const n of [previous, byId.get(id)]) if (n && cards.has(n.id)) updateCard(cards.get(n.id), n);
   openFeed(true);
   showScope();
   releaseReading();
@@ -374,11 +563,21 @@ function retryDelay() {
 // A host may reuse the same document after a thread or account switch. Clear
 // paused events and hidden dialog contents as well as the visible node list.
 function clearThread() {
+  cancelWheel();
+  margins=null;
+  stopPan();
   closeAssignment();
   issued.clear();
   receipt=conversation=selected=eventAgentId=graph=null;
   byId.clear();
   cards.clear();
+  folded.clear();
+  visibleNodes=[]; branchSize.clear();
+  statusFilter=""; hideDone=false; riskIndex=0;
+  $("find-task").value="";
+  $("filters").hidden=$("matches").hidden=$("overlap").hidden=true;
+  $("overlap").textContent=$("overlap").title="";
+  $("timeline").replaceChildren();
   topologyKey=layoutKey=eventKey="";
   positioned=false;
   naturalWidth=0;
@@ -422,19 +621,8 @@ async function refresh(force = false) {
       releaseReading();
     }
     if (selected && !byId.has(selected)) $("details").close();
-    const root=byId.get(data.root), stats=new Map();
-    for (const n of data.nodes) stats.set(n.state,(stats.get(n.state)||0)+1);
+    const root=byId.get(data.root);
     $("chat").textContent=root.label;
-    const counts = $("counts"), countKey = JSON.stringify([...stats]);
-    if (counts.renderKey !== countKey) {
-      counts.renderKey = countKey;
-      counts.replaceChildren(el("strong","",data.nodes.length+" 个代理"));
-      for (const k of Object.keys(stateWords).filter(k=>stats.has(k))) {
-        const item = el("span","state",stats.get(k)+" "+stateWords[k]);
-        item.dataset.state = k;
-        counts.append(item);
-      }
-    }
     paintTree();
     updateDetails();
     showScope();
@@ -467,12 +655,15 @@ function openConversation(id) {
   clearTimeout(timer);
   inFlight = 0;
   conversation = {id, epoch:null, start:0, end:0, sentCount:0, sentIndex:-1,
-                  assistant:roleName(node)};
+                  assistant:roleName(node),left:viewport.scrollLeft,top:viewport.scrollTop,
+                  exchange:false,log:[],positions:[null,null],review:node.review};
+  showExchanges(false);
   $("tree-view").hidden = true;
   $("conversation").hidden = false;
   $("conversation-title").textContent = node.label;
   $("chat-actions").hidden=!window.agentTreeHost || Boolean(graph.controls && !node.route);
   $("chat-report").hidden=!node.parent;
+  $("chat-direct").textContent=directLabel(node);
   $("conversation-role").textContent = conversation.assistant + "对话 · 共 " + byId.size + " 个代理";
   $("show-sent").hidden = true;
   $("show-sent").disabled = false;
@@ -489,17 +680,78 @@ function openConversation(id) {
 function returnToTree() {
   const id = conversation?.id;
   if (!id) return;
+  const {left,top}=conversation;
   clearTimeout(timer);
   inFlight = 0;
   conversation = null;
   $("conversation").hidden = true;
   $("tree-view").hidden = false;
   $("messages").replaceChildren();
+  $("timeline").replaceChildren();
   layout();
+  viewport.scrollTo(left,top);
   cards.get(id)?.querySelector(".node-chat")?.focus({preventScroll:true});
   refresh(true);
 }
 
+function showExchanges(enabled) {
+  const view=conversation, scroll=$("conversation-scroll");
+  if(!view)return;
+  if(view.epoch) view.positions[+view.exchange]=scroll.scrollTop;
+  view.exchange=enabled;
+  $("talk").setAttribute("aria-pressed",String(!enabled));
+  $("exchange").setAttribute("aria-pressed",String(enabled));
+  $("messages").hidden=enabled;
+  $("timeline").hidden=$("delivery-info").hidden=!enabled;
+  $("show-sent").hidden=enabled || !view.sentCount;
+  if(view.epoch){
+    updateConversationStatus(view);
+    scroll.scrollTop=view.positions[+enabled] ?? scroll.scrollHeight;
+  }
+}
+$("talk").onclick=()=>showExchanges(false);
+$("exchange").onclick=()=>showExchanges(true);
+function updateConversationStatus(view) {
+  const n=byId.get(view.id);
+  $("earlier-messages").textContent=view.exchange?"查找更早的沟通":"查看更早的消息";
+  $("conversation-status").textContent=view.exchange ?
+    ($("timeline").childElementCount ? "" : view.start ? "当前页没有沟通记录，可向前查找。" : "还没有可核实的公开沟通记录。") :
+    view.end ? "" : n && awaitingTask(n) && n.route ?
+    "尚无执行记录。点「启动任务」把指令发给这个子代理，主对话不会收到消息。" : "这条对话暂时还没有公开消息。";
+}
+function renderLog(view,page,earlier,replace) {
+  const labels={parent:"直属上级 → 当前代理",child:"直属子代理 → 当前代理",upstream:"向上级汇报 · 发送记录",agent:"协作代理发来消息"};
+  const actions={spawn_agent:"首次委派",followup_task:"追加任务",send_message:"上级发来消息"};
+  const items=page.messages.filter(m=>Object.hasOwn(labels,m.role)).map(m=>({
+    when:m.when,role:m.role,text:m.text,title:m.source==="guidance"?"上级纠偏 · 子代理已接收":
+      m.source==="sender" ? (actions[m.action]||"上级委派")+" · 发送记录" : labels[m.role]
+  }));
+  if(replace)view.log=[];
+  if(earlier)view.log.unshift(...items);else view.log.push(...items);
+  if(Object.hasOwn(page,"review"))view.review=page.review;
+  const r=view.review, received=byId.get(view.id)?.reportedAt;
+  const key=JSON.stringify([view.log.length,r,received]);
+  if(!replace && key===view.logKey)return;
+  view.logKey=key;
+  const rows=view.log.slice();
+  const sent=(when,title)=>{ if(when)rows.push({when,title,role:"receipt"}); };
+  if(r?.firstOffered && r.firstOffered!==r.offered)sent(r.firstOffered,"已首次向上级提供任务信息");
+  if(r?.offered)sent(r.offered,r.starting?"已向上级报到":"最近一次向上级提供进度");
+  if(r?.guided && !rows.some(m=>m.title==="上级纠偏 · 子代理已接收" && Math.abs(m.when-r.guided)<5000))
+    sent(r.guided,"已接收上级纠偏");
+  sent(received,"直属上级收到本轮消息");
+  const entries=document.createDocumentFragment();
+  for(const item of rows.sort((a,b)=>(a.when||0)-(b.when||0))){
+    const li=el("li","chat-entry"), meta=el("div","chat-meta");
+    li.dataset.role=item.role;
+    meta.append(el("strong","",item.title));
+    if(item.when)meta.append(el("time","",localTime(item.when,true)));
+    li.append(meta);
+    if(item.text)li.append(el("p","exchange-text",item.text));
+    entries.append(li);
+  }
+  $("timeline").replaceChildren(entries);
+}
 function paintMessages(view, page, earlier) {
   const scroll = $("conversation-scroll");
   const list = $("messages");
@@ -509,6 +761,7 @@ function paintMessages(view, page, earlier) {
   if (replace) {
     list.replaceChildren();
     view.sentIndex = -1;
+    view.positions=[null,null];
   }
   $("conversation-role").textContent = view.assistant + "对话 · 共 " + (page.agentCount || byId.size) + " 个代理";
   const fragment = document.createDocumentFragment();
@@ -539,7 +792,7 @@ function paintMessages(view, page, earlier) {
   else list.append(fragment);
   const jump = $("show-sent");
   const count = page.sentCount || 0;
-  jump.hidden = !count;
+  jump.hidden = view.exchange || !count;
   if (replace || view.sentCount !== count) {
     view.sentCount = count;
     view.sentIndex = -1;
@@ -550,7 +803,10 @@ function paintMessages(view, page, earlier) {
   view.end = replace || !earlier ? page.end : view.end;
   view.epoch = page.epoch;
   $("earlier-messages").hidden = view.start === 0;
-  $("conversation-status").textContent = view.end ? "" : "这条对话暂时还没有公开消息。";
+  const child=byId.get(view.id);
+  if(child?.independent && view.end) $("chat-direct").textContent="直接发送";
+  renderLog(view,page,earlier,replace);
+  updateConversationStatus(view);
   if (replace) scroll.scrollTop = scroll.scrollHeight;
   else if (earlier) scroll.scrollTop += scroll.scrollHeight - previousHeight;
   else if (page.messages.length && wasAtBottom) scroll.scrollTop = scroll.scrollHeight;
@@ -657,9 +913,53 @@ document.addEventListener("keydown", event => {
     returnToTree();
   }
 });
-$("smaller").onclick=()=>{scale=Math.max(0.6,Math.round((scale-.1)*10)/10);pickMode("tree");};
-$("larger").onclick=()=>{scale=Math.min(1.6,Math.round((scale+.1)*10)/10);pickMode("tree");};
+$("smaller").onclick=()=>zoomAt(scale-.1);
+$("larger").onclick=()=>zoomAt(scale+.1);
 $("reset").onclick=()=>{scale=1;pickMode("tree");};
+viewport.addEventListener("wheel",event=>{
+  if(mode!=="tree" || !nodes.firstElementChild || pan || event.defaultPrevented ||
+     event.shiftKey || event.altKey || event.metaKey || event.ctrlKey ||
+     !event.deltaY || Math.abs(event.deltaX)>Math.abs(event.deltaY))return;
+  event.preventDefault();
+  event.stopPropagation();
+  const unit=event.deltaMode===1 ? 20 : event.deltaMode===2 ? viewport.clientHeight : 1;
+  const delta=Math.min(1,Math.abs(event.deltaY)*unit/60)*Math.sign(event.deltaY);
+  wheelTarget={scale:Math.max(minZoom,Math.min(maxZoom,(wheelTarget?.scale ?? scale)-delta*.1)),
+    x:event.clientX,y:event.clientY};
+  if(!wheelFrame)wheelFrame=requestAnimationFrame(()=>{
+    const t=wheelTarget;
+    wheelTarget=null; wheelFrame=0;
+    if(t)zoomAt(t.scale,t.x,t.y);
+  });
+},{passive:false});
+function stopPan(event) {
+  if(!pan || (event?.pointerId!=null && event.pointerId!==pan.id))return;
+  const {id}=pan;
+  pan=null;
+  viewport.classList.remove("panning");
+  if(viewport.hasPointerCapture(id))viewport.releasePointerCapture(id);
+}
+viewport.addEventListener("pointerdown",event=>{
+  if(mode!=="tree" || event.pointerType!=="mouse" || !event.isPrimary || event.button!==0 ||
+     event.target.closest(".node") || !nodes.firstElementChild)return;
+  const box=viewport.getBoundingClientRect();
+  if(event.clientX-box.left>=viewport.clientWidth || event.clientY-box.top>=viewport.clientHeight)return;
+  event.preventDefault();
+  cancelWheel();
+  const treeBox=stage.getBoundingClientRect();
+  pan={id:event.pointerId,x:event.clientX,y:event.clientY,left:treeBox.left-box.left,top:treeBox.top-box.top};
+  viewport.setPointerCapture(event.pointerId);
+  viewport.classList.add("panning");
+});
+viewport.addEventListener("pointermove",event=>{
+  if(pan?.id!==event.pointerId || mode!=="tree")return;
+  if(manualMode!=="tree")rememberMode("tree");
+  frameStage(nodes.offsetWidth,nodes.offsetHeight,{
+    x:pan.left+event.clientX-pan.x,y:pan.top+event.clientY-pan.y
+  });
+});
+for(const type of ["pointerup","pointercancel","lostpointercapture"])viewport.addEventListener(type,stopPan);
+window.addEventListener("blur",stopPan);
 $("stream-toggle").onclick = () => openFeed($("feed").hidden);
 $("all-agents").onclick = () => { chooseAgent(null); $("stream-toggle").focus({preventScroll:true}); };
 $("tail").onclick = () => {
@@ -678,6 +978,8 @@ window.addEventListener("pointerup", endSelection);
 window.addEventListener("pointercancel", endSelection);
 window.addEventListener("blur", endSelection);
 $("close").onclick=()=>$("details").close();
+$("view-answer").onclick=()=>{ const id=selected; $("details").close(); openConversation(id); };
+$("continue-task").onclick=()=>{ const id=selected; $("details").close(); openAssignment(id,"direct"); };
 $("details").addEventListener("close",()=>{selected=null;});
 $("details").addEventListener("click",e=>{
   if(e.target===e.currentTarget){const rect=e.target.getBoundingClientRect(); if(e.clientX<rect.left || e.clientX>rect.right || e.clientY<rect.top || e.clientY>rect.bottom) e.target.close();}});
@@ -761,7 +1063,9 @@ function closeAssignment() {
 const sourceText = () => $("source-content").value;
 const sourceSelection = () => sourceText().slice($("source-content").selectionStart,$("source-content").selectionEnd).trim();
 const shortExcerpt = s => Array.from(s).slice(0,2400).join("").trim();
-const sourceLabel = (session,item) => item.sourceId===session.target.id ? "上级回答" : "当前聊天";
+const contextSource = session=>session.initial ? session.target.parent : session.target.id;
+const isStart = session=>session.op==="spawn" || session.initial;
+const sourceLabel = (session,item) => item.sourceId===contextSource(session) ? "上级回答" : "当前聊天";
 // Rank a small, immutable set locally. Typing never sends a draft or runs a model.
 function backgroundTerms(text) {
   const tokens=new Set();
@@ -801,7 +1105,7 @@ function matchingBackground(session,task) {
     const words=backgroundTerms(part.text);
     const hits=common(words,terms);
     const anchored=common(words,quoted);
-    const near=part.sourceId===session.target.id;
+    const near=part.sourceId===contextSource(session);
     const limit=part.role==="user" && /只|范围|保留|限制|不要|不能|别改|暂时|必须|禁止|不得|要求|请勿|仅|avoid|never|don't|without/i.test(part.text);
     const priority=(near?2:0)+(part.role==="user"?3:part.role==="answer"?2:0)+(limit?2:0);
     const score=5*Math.min(10,hits)+Math.min(10,anchored)*3+priority+5/(1+i/4);
@@ -840,7 +1144,7 @@ function matchingBackground(session,task) {
   return result.sort((a,b)=>a.when-b.when);
 }
 const partIdentity = p=>p.sourceId+"|"+p.role+"|"+p.text;
-const selectedParts = session=>session.automatic && session.op==="spawn" && $("auto-background").checked ?
+const selectedParts = session=>session.automatic && isStart(session) && $("auto-background").checked ?
   (session.matches || []).filter(p=>!session.excluded.has(partIdentity(p))).slice(0,6) : [];
 function updateBackgroundCount(s) {
   const parts=selectedParts(s), on=$("auto-background").checked;
@@ -857,10 +1161,10 @@ function updateBackgroundCount(s) {
   $("background-refresh").hidden=s.loading;
 }
 function updateBackground(s) {
-  if (!s?.automatic || s.op!=="spawn" || assignment!==s) return;
+  if (!s?.automatic || !isStart(s) || assignment!==s) return;
   const task=$("assign-text").value.trim();
   s.matches=!s.loading && $("auto-background").checked && task ?
-    matchingBackground(s,$("assign-title").value.trim()+" "+task) : [];
+    matchingBackground(s,(s.initial ? "" : $("assign-title").value.trim()+" ")+task) : [];
   const list=$("background-list");
   const labels={user:"用户要求",answer:"回答",progress:"进度"};
   const rows=s.matches.map(p=>{
@@ -875,7 +1179,7 @@ function updateBackground(s) {
       updateBackgroundCount(s);
     };
     const detail=el("div");
-    const origin=p.sourceId===s.target.id?"上级":"主聊天";
+    const origin=p.sourceId===contextSource(s)?"上级":"主聊天";
     detail.append(el("small","",origin+" · "+labels[p.role]+"   "+localTime(p.when,true)),el("p","",p.text));
     row.append(box,detail);
     return row;
@@ -928,7 +1232,7 @@ function previewSource(session) {
 }
 function applySource(text) {
   const session=assignment;
-  if (!session || session.busy || session.op!=="spawn") return;
+  if (!session || session.busy || !isStart(session)) return;
   const item=session.options[$("source-list").selectedIndex];
   if (!item || !text || Array.from(text).length>2400 || !item.text.includes(text)) return;
   session.reference={key:item.key,sourceId:item.sourceId,text};
@@ -937,14 +1241,15 @@ function applySource(text) {
 }
 async function fetchSources(session) {
   if (session.loading) return;
+  const token=session.loadToken=Symbol();
   const previous=session.reference;
   session.fetchFailed=false;
   session.loading=true;
   previewSource(session);
   setWorking(false);
   try {
-    const {items,background}=await window.agentTreeHost.excerpts(session.focus,session.target.id,session.automatic);
-    if (assignment!==session || session.focus!==focusOf(graph)) return;
+    const {items,background}=await window.agentTreeHost.excerpts(session.focus,contextSource(session),session.automatic);
+    if (token!==session.loadToken || assignment!==session || session.focus!==focusOf(graph)) return;
     session.options=items;
     session.pool=background;
     $("source-list").replaceChildren(...items.map((it,i)=>{
@@ -957,6 +1262,7 @@ async function fetchSources(session) {
     if (previous && session.automatic && !it) commandError("原选段已不在近期回答里，请重新选取。");
   } catch {
     if (assignment!==session) return;
+    if(token!==session.loadToken)return;
     session.options=[];
     session.pool=null;
     $("source-list").replaceChildren();
@@ -964,7 +1270,7 @@ async function fetchSources(session) {
     session.reference=null;
     session.fetchFailed=true;
   } finally {
-    if (assignment===session) {
+    if (assignment===session && token===session.loadToken) {
       session.loading=false;
       previewSource(session);
       if (session.fetchFailed && !session.options.length) $("source-title").textContent="未读取到回答，未引用";
@@ -1003,12 +1309,23 @@ function changeOperation(op) {
   if (!session || session.busy || !Object.hasOwn(operations,op)) return;
   const n=session.target, parent=byId.get(n.parent);
   if (op==="report" && !parent) return;
+  const initial=!!(op==="direct" && graph?.controls?.localTasks && awaitingTask(n) &&
+    n.startRequest && parent?.route && n.id!==session.focus);
+  if(initial!==!!session.initial) {
+    session.loadToken=null;
+    session.options=session.pool=session.reference=null;
+    session.matches=[];session.excluded.clear();
+    session.loading=session.fetchFailed=session.expanded=false;
+    $("source-content").value="";
+    $("source-list").replaceChildren();
+  }
+  session.initial=initial;
   session.op=op;
   session.plan=null;
   const [heading,label,placeholder,hint]=operations[op];
   const run=independentAction(session);
   const report=n.independent && op==="report";
-  const options=op==="spawn" && (canSupervise() || canBackground());
+  const options=isStart(session) && (canSupervise() || canBackground());
   $("work-context").hidden=!options;
   $("watch-choice").hidden=!canSupervise();
   $("auto-choice").hidden=!canBackground() || !session.automatic;
@@ -1021,27 +1338,35 @@ function changeOperation(op) {
   }
   $("assign-form").dataset.independent=String(!!run);
   $("run-note").hidden=!run;
-  $("run-explanation").textContent=options ? "独立开工，不占用上级的聊天队列。" : op==="spawn" ? "在同一目录独立开工，不给上级发消息。" :
+  $("run-explanation").textContent=initial ? "在这张卡片上开工，不新建代理，不给主聊天发消息。" :
+    options ? "独立开工，不占用上级的聊天队列。" : op==="spawn" ? "在同一目录独立开工，不给上级发消息。" :
     "指令只发给这个子代理，沿用它的对话。";
-  $("assign-heading").textContent=heading;
+  $("assign-heading").textContent=op==="direct" ? directLabel(n) : heading;
   $("assign-title-line").hidden=op!=="spawn";
-  $("assign-label").textContent=report ? "提交给直属上级的内容" : label;
-  $("assign-text").placeholder=report ? "例如：表 2 已检查，第三行需要确认单位。" : placeholder;
+  $("assign-label").textContent=report ? "提交给直属上级的内容" : initial ? operations.spawn[1] : label;
+  $("assign-text").placeholder=report ? "例如：表 2 已检查，第三行需要确认单位。" : initial ? operations.spawn[2] : placeholder;
   $("assign-hint").textContent=report ? "核对后加入直属上级队列，不打断正在进行的工作。" :
+    op==="direct" && !n.parent && !n.independent ? "会在主对话新增一条消息。要单独开工，请选「加子代理」。" :
+    op==="direct" && awaitingTask(n) ? "复用这张卡片，只发送本次填写的内容。" :
     op==="direct" && n.parent && !n.independent && n.id!==session.focus ? "这是原生代理，需要当前聊天转交，发送前会再次确认。" : hint;
-  if (options) $("assign-hint").textContent=session.automatic?"仅附所选背景，使用当前账号额度。":"当前服务仅支持手选引用，重开 Codex 可载入自动背景。";
+  if (options) $("assign-hint").textContent=session.automatic?"只带入下方选中的背景。":"当前服务仅支持手选引用，重开 Codex 可载入自动背景。";
   else if (op==="spawn" && independentReady()) $("assign-hint").textContent="旧服务仅独立启动。引用和上级跟进需重开 Codex。";
+  if(graph.controls?.version===4 && !graph.controls.localTasks &&
+     (op==="spawn" || (op==="direct" && awaitingTask(n))))
+    $("assign-hint").textContent="当前对话仍连着旧版服务。下次重开 Codex 后，旧卡片也可带背景并由上级跟进。";
   $("route-start").textContent=op==="direct" ? "你" : n.label;
   $("route-end").textContent=op==="report" ? parent.label : op==="direct" ? n.label : $("assign-title").value.trim() || "新子代理";
   $("route-detail").textContent=(op==="spawn"?"直属上级":op==="report"?"汇报人":"接收任务")+" · "+(n.route || n.label)+" · "+n.id.slice(-6);
   for (const btn of document.querySelectorAll("[data-op]")) {
+    if(btn.dataset.op==="direct")btn.textContent=directLabel(n);
     btn.hidden=btn.dataset.op==="report" && !parent;
     btn.setAttribute("aria-pressed",String(btn.dataset.op===op));
   }
   $("assign-edit").hidden=false;
   $("assign-review").hidden=true;
   $("assign-submit").hidden=false;
-  session.actionText=run ? (op==="spawn" ? "直接启动" : "直接发送") : report ? "核对汇报" : "核对任务";
+  session.actionText=run ? (isStart(session) ? "直接启动" : "直接发送") :
+    report ? "核对汇报" : op==="direct" && !n.parent ? "核对主聊消息" : "核对任务";
   $("assign-submit").textContent=session.actionText;
   $("assign-back").textContent="取消";
   $("assign-copy").hidden=$("assign-queue").hidden=true;
@@ -1056,9 +1381,9 @@ function setWorking(busy) {
   $("assign-count").textContent=$("assign-text").value.length+" / 4000";
   const run=independentAction(assignment);
   $("assign-submit").disabled=busy || !$("assign-text").value.trim() || (run && !independentReady()) ||
-    (assignment.op==="spawn" && (assignment.notStarted || assignment.loading || !$("source-chooser").hidden ||
+    (isStart(assignment) && (assignment.notStarted || assignment.loading || !$("source-chooser").hidden ||
       (assignment.automatic && assignment.fetchFailed && $("auto-background").checked)));
-  if (run) $("assign-submit").textContent=busy ? (assignment.op==="spawn"?"正在启动…":"正在发送…") : assignment.actionText;
+  if (run) $("assign-submit").textContent=busy ? (isStart(assignment)?"正在启动…":"正在发送…") : assignment.actionText;
   $("assign-form").setAttribute("aria-busy",String(busy));
 }
 function openAssignment(id,op) {
@@ -1121,26 +1446,28 @@ async function startIndependent(session,plan,args) {
   if (r.status==="notStarted") {
     session.dispatching=false;
     session.notStarted=true;
-    commandError("子线程已建立，但 Codex 没有开始执行。请保留任务内容，关闭此面板后在新卡片上点「发指令」继续。");
+    commandError("子线程已建立，但 Codex 没有开始执行。请保留任务内容，在这张卡片上点「启动任务」继续。");
     return;
   }
   const spawn=args.operation==="spawn", ack=r.status!=="unknown";
-  const missingReview=!!(spawn && args.supervise && ack && !r.supervised);
+  const missingReview=!!(isStart(session) && args.supervise && ack && !r.supervised);
   if (spawn) issued.set(plan.requestId,{id:r.threadId,path:plan.childPath,parent:session.target.id,created:Date.now(),ack,missingReview});
   closeAssignment();
   if (conversation) returnToTree();
   if (!ack) setReceipt("暂未收到执行回执","先查看子任务记录，避免重复提交。没有转发到主聊天。",spawn?null:session.target.id);
   else if (spawn) setReceipt("独立子代理已启动",missingReview ? "跟进未启用，请查看子任务详情。" : "正在同步新卡片，上级聊天保持不变。");
-  else setReceipt(r.status==="steered" ? "已追加到当前任务" : "已继续原任务",session.target.label,session.target.id);
+  else setReceipt(r.status==="steered" ? "已追加到当前任务" : awaitingTask(session.target) ? "原卡片已启动" : "已继续原任务",
+    missingReview ? session.target.label+" · 跟进未启用，请查看任务详情。" : session.target.label,session.target.id);
   receipt.request=plan.requestId;
   refresh(true);
 }
 async function previewAssignment(session) {
-  if (session.busy || !shouldPoll() || (session.notStarted && session.op==="spawn")) return;
+  if (session.busy || !shouldPoll() || (session.notStarted && isStart(session))) return;
   const args={request_id:randomRequest(),focus:session.focus,agent_id:session.target.id,
               operation:session.op,message:$("assign-text").value.trim()};
   if (session.op==="spawn") args.title=$("assign-title").value.trim();
-  if (session.op==="spawn" && session.options) {
+  if (session.initial) args.initial_request=session.target.startRequest;
+  if (isStart(session) && session.options) {
     if (session.loading || !$("source-chooser").hidden) return commandError("请先选好引用，或收起选段面板。");
     if (canSupervise()) args.supervise=$("watch-child").checked;
     if (session.reference) args.reference={...session.reference};
@@ -1161,11 +1488,14 @@ async function previewAssignment(session) {
   try {
     const host=window.agentTreeHost;
     if (independentAction(session) && !independentReady()) throw Error(oldServiceNote);
-    if (conversation && graph.controls?.version>=1) {
+    if ((conversation || session.initial) && graph.controls?.version>=1) {
       const latest=await host.read();
       if (assignment!==session || !shouldPoll()) return;
       reconcileAssignments(latest);
       if (assignment!==session) return;
+      if(session.initial && !latest.nodes.some(n=>n.id===args.agent_id && awaitingTask(n) &&
+          n.startRequest===session.target.startRequest && n.parent===session.target.parent && n.route===session.target.route))
+        throw Error("这张卡片的执行状态已变化。请先检查原子任务，未重复发送。");
     }
     const plan=graph.controls?.version>=1 ? await host.prepare(args) : await compatPlan(session,args);
     if (assignment!==session || !shouldPoll() || focusOf(graph)!==session.focus) return;
@@ -1185,7 +1515,8 @@ async function previewAssignment(session) {
     $("assign-back").textContent="修改";
     $("assign-copy").hidden=parentQueue || session.via==="copy";
     $("assign-queue").hidden=!plan.queueAvailable || session.via==="queue";
-    $("assign-submit").textContent=parentQueue ? "提交给上级" : session.via==="queue" ? "加入队列" : session.via==="copy" ? "复制指令" : "确认发送";
+    $("assign-submit").textContent=parentQueue ? "提交给上级" : session.via==="queue" ? "加入队列" : session.via==="copy" ? "复制指令" :
+      !session.target.parent ? "确认发给主聊" : "确认发送";
     $("delivery-note").textContent=parentQueue ? "仅把这份汇报加入直属上级的队列。上级空闲后可处理。" :
       session.via==="queue" ? "指令会加入当前聊天队列。待主代理处理后再核对执行结果。" :
       session.via==="copy" ? "此窗口暂不支持直发。复制后粘贴到当前聊天发送，别的聊天无法代办。" :

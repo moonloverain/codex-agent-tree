@@ -29,6 +29,7 @@ async function fixture(browser,width,via="message",mode="fullscreen"){
       delete g.controls;
       for(const n of g.nodes){delete n.route;delete n.reportedAt;}
     }
+    if(via==="v4" || via==="emptyCard")Object.assign(g.controls,{version:5,localTasks:true,background:true});
     window.sent=[];window.queue=[];window.plans=[];window.rpc=[];window.mockMode=via;window.runs=[];
     window.newChild="60000000-0000-4777-8000-000000000004";
     window.toolCalls=[];
@@ -50,18 +51,21 @@ async function fixture(browser,width,via="message",mode="fullscreen"){
         error:{code:-32603,message:"thread not found: synthetic"}},"*");
       if(name==="read_agent_tree_activity")return reply({_meta:{agentTree:g}});
       if(name==="read_agent_tree_excerpts"){
+        window.lastSource=args.agent_id;
         const items=via==="empty"?[]:[
           {key:"a".repeat(32),sourceId:args.agent_id,when:1797592880000,text:"表 2 的角度统一按弧度处理。先复核原始读数，保留三位小数。"},
           {key:"b".repeat(32),sourceId:root,when:1797592860000,text:"第一部分已经完成。第二部分只核对角度单位。最后一部分暂时不用处理。"},
           {key:"c".repeat(32),sourceId:root,when:1797592850000,text:"长回答。".repeat(800)}];
-        const background=via==="v4"?{snapshot:"c".repeat(32),parts:[
+        const background=g.controls.background?{snapshot:"c".repeat(32),parts:[
           {key:"d".repeat(32),sourceId:root,role:"user",group:"g",when:1797592880100,text:"表 2 只核对角度单位，保留原始读数。"},
           {key:"e".repeat(32),sourceId:root,role:"answer",group:"g",when:1797592880200,text:"论文中需要说明表 2 的单位和实验控制变量。"},
-          {key:"f".repeat(32),sourceId:a,role:"progress",group:"h",when:1797592880300,text:"已开始核对计算条件。"}]}:undefined;
+          {key:"f".repeat(32),sourceId:args.agent_id,role:"progress",group:"h",when:1797592880300,text:"已开始核对计算条件。"}]}:undefined;
         return reply({_meta:{agentExcerpts:{focus:args.focus,agentId:args.agent_id,items,...(background?{background}:{})}}});
       }
       if(name==="read_agent_tree_chat" && via==="legacy" && !g.nodes.some(n=>n.id===args.agent_id))
         return reply({isError:true,content:[{type:"text",text:"该代理不属于当前聊天的任务树。"}]});
+      if(name==="read_agent_tree_chat" && via==="emptyCard")
+        return reply({_meta:{agentTreeFocus:g.focus,agentChat:{id:args.agent_id,epoch:"empty",start:0,end:0,total:0,agentCount:g.nodes.length,messages:[]}}});
       if(name==="read_agent_tree_chat")return reply({_meta:{agentTreeFocus:via==="legacy"?undefined:g.focus,
         agentChat:{id:args.agent_id,epoch:"demo",start:0,end:3,total:3,agentCount:g.nodes.length,
         messages:[{role:"parent",text:"核对单位"},{role:"upstream",text:"已经核对完毕"},{role:"child",text:"下级回报"}]}}});
@@ -71,11 +75,11 @@ async function fixture(browser,width,via="message",mode="fullscreen"){
         const independent=args.operation==="spawn" || (selected.independent && args.operation==="direct");
         const prompt=independent ? args.message : "【代理任务树】"+selected.route+" · "+args.operation+"\n"+args.message;
         const plan={focus:g.focus,agentId:args.agent_id,requestId:args.request_id,operation:args.operation,childPath,
-          reference:args.reference,supervise:args.supervise,
+          reference:args.reference,supervise:args.supervise,initial:!!args.initial_request,startRequest:selected.startRequest,
           background:args.background?{snapshot:args.background.snapshot,parts:[
             {key:"d".repeat(32),sourceId:root,role:"user",group:"g",when:1797592880100,text:"表 2 只核对角度单位，保留原始读数。"},
             {key:"e".repeat(32),sourceId:root,role:"answer",group:"g",when:1797592880200,text:"论文中需要说明表 2 的单位和实验控制变量。"},
-            {key:"f".repeat(32),sourceId:a,role:"progress",group:"h",when:1797592880300,text:"已开始核对计算条件。"}]}:undefined,
+            {key:"f".repeat(32),sourceId:args.initial_request?selected.parent:args.agent_id,role:"progress",group:"h",when:1797592880300,text:"已开始核对计算条件。"}]}:undefined,
           delivery:independent?"independent":selected.independent?"parentQueue":"host",parentId:selected.parent,
           independent:!!selected.independent,path:selected.route,ticket:"0123456789abcdef0123456789abcdef",prompt,queueAvailable:!independent && g.controls.queue};
         window.plans.push({args,plan});return reply({_meta:{agentCommand:plan}});
@@ -84,7 +88,7 @@ async function fixture(browser,width,via="message",mode="fullscreen"){
         window.runs.push(args);
         if(via==="reject")return reply({isError:true,content:[{type:"text",text:"启动被拒绝"}]});
         const spawn=args.operation==="spawn";
-        const res={status:spawn?"started":"steered",threadId:spawn?window.newChild:args.agent_id,requestId:args.request_id,supervised:!!args.supervise};
+        const res={status:spawn||args.initial_request?"started":"steered",threadId:spawn?window.newChild:args.agent_id,requestId:args.request_id,supervised:!!args.supervise};
         if(via==="mismatch")res.threadId=root;
         return setTimeout(()=>reply({_meta:{agentCommand:res}}),100);
       }
@@ -108,6 +112,210 @@ async function fixture(browser,width,via="message",mode="fullscreen"){
   return {page,f,card,preview,finish};
 }
 async function run(browser){
+  {
+    const {page,f,card,finish}=await fixture(browser,984);
+    const vp=f.locator("#viewport"), stage=f.locator("#stage"), pct=f.locator("#reset");
+    await page.evaluate(({root,a,b})=>{
+      g.nodes[2].parent=root;
+      g.nodes.push({id:newChild,parent:root,label:"第三支",state:"running",task:"模拟测试"});
+      g.events=Array.from({length:15},(_,i)=>({kind:"activity",agent:b,text:"进度 "+i,when:Date.now()-i*1000}));
+    },{root,a,b});
+    await f.locator(".node").nth(3).waitFor();
+    await f.locator("#tree").click();
+    await pct.click();
+    const expectScale=async value=>pct.filter({hasText:new RegExp("^"+value+"%$")}).waitFor();
+    const canvas=await vp.boundingBox();
+    const center={x:Math.round(canvas.x+canvas.width*.65),y:Math.round(canvas.y+canvas.height*.2)};
+    const anchor=async point=>{
+      const box=await stage.boundingBox();
+      const ratio=parseInt(await pct.innerText())/100;
+      return [(point.x-box.x)/ratio,(point.y-box.y)/ratio];
+    };
+    const matches=(l,r)=>assert.ok(l.every((x,i)=>Math.abs(x-r[i])<1.7),JSON.stringify([l,r]));
+    await page.mouse.move(center.x,center.y);
+    const before=await anchor(center);
+    await page.mouse.wheel(0,-100);
+    await expectScale(110);
+    matches(before,await anchor(center));
+    await page.mouse.wheel(0,100);
+    await expectScale(100);
+    matches(before,await anchor(center));
+    const blank={x:Math.round(canvas.x+20),y:Math.round(canvas.y+25)};
+    await page.mouse.move(blank.x,blank.y);
+    await page.mouse.wheel(0,-120);
+    await expectScale(110);
+    const x=await vp.evaluate(el=>el.scrollLeft);
+    await page.mouse.down();
+    await page.mouse.move(blank.x+35,blank.y+5,{steps:4});
+    await page.mouse.up();
+    assert.ok((await vp.evaluate(el=>el.scrollLeft))<x-25);
+    await page.mouse.move(center.x,center.y);
+    const repeat=async dy=>vp.evaluate((el,dy)=>{
+      const r=el.getBoundingClientRect();
+      for(let i=0;i<28;i++)el.dispatchEvent(new WheelEvent("wheel",{deltaY:dy,deltaMode:1,clientX:r.left+r.width/2,clientY:r.top+40,bubbles:true,cancelable:true}));
+    },dy);
+    await repeat(-3);await expectScale(200);
+    assert.ok(await f.locator("#larger").isDisabled());
+    await repeat(3);await expectScale(30);
+    assert.ok(await f.locator("#smaller").isDisabled());
+    const edge=await stage.boundingBox();
+    const tiny={x:Math.round(edge.x+edge.width*.4),y:Math.round(edge.y+20)};
+    const atSmall=await anchor(tiny);
+    await page.mouse.move(tiny.x,tiny.y);
+    await page.mouse.wheel(0,-100);
+    await expectScale(40);
+    matches(atSmall,await anchor(tiny));
+    await page.evaluate(()=>g.nodes[0].activity="第二次活动");
+    await card(root).locator(".activity").filter({hasText:"第二次活动"}).waitFor();
+    await expectScale(40);
+    matches(atSmall,await anchor(tiny));
+    const smallBox=await stage.boundingBox();
+    await page.mouse.move(blank.x,blank.y);await page.mouse.down();
+    await page.mouse.move(blank.x+56,blank.y+36,{steps:3});await page.mouse.up();
+    const moved=await stage.boundingBox();
+    matches([smallBox.x+56,smallBox.y+36],[moved.x,moved.y]);
+    await pct.click();await expectScale(100);
+    await f.locator("#smaller").click();await expectScale(90);
+    await f.locator("#larger").click();await expectScale(100);
+    const wheelPass=await vp.evaluate(el=>["altKey","ctrlKey","shiftKey","metaKey"].every(key=>
+      el.dispatchEvent(new WheelEvent("wheel",{bubbles:true,cancelable:true,deltaY:-120,[key]:true}))));
+    assert.ok(wheelPass);
+    await f.locator("#events").hover();
+    await page.mouse.wheel(0,160);
+    await page.waitForFunction(()=>document.querySelector("iframe").contentDocument.getElementById("events").scrollTop>0);
+    await expectScale(100);
+    await f.locator("#list").click();
+    await vp.hover();await page.mouse.wheel(0,120);
+    await page.waitForFunction(()=>document.querySelector("iframe").contentDocument.getElementById("viewport").scrollTop>30);
+    assert.equal(await stage.evaluate(el=>el.style.transform),"scale(1)");
+    assert.deepEqual(await page.evaluate(()=>[sent.length,runs.length,queue.length]),[0,0,0]);
+    await finish();
+    console.log("PASS wheel zoom, pointer anchor, blank dragging, bounds, refresh, modifiers, feed and list");
+  }
+  if(process.env.ONLY_ZOOM_CHECK)return;
+  for (const width of [302,420,1100]){
+    const {page,f,card,finish}=await fixture(browser,width);
+    await page.evaluate(({a,b})=>{
+      g.nodes[1].started=Date.now()-25000;
+      g.nodes[1].updated=Date.now()-1500;
+      g.nodes[2].result="单位已统一为弧度，三处换算通过。";
+      g.nodes[2].files=["report.tex"];
+      g.nodes[2].review={offered:Date.now()-5000,guided:Date.now()-4000};
+      g.nodes.push({id:newChild,parent:g.root,label:"补充验证",state:"unknown",independent:true,updated:0});
+      g.overlaps=[{file:"report.tex",agents:[g.root,a]}];
+    },{a,b});
+    const empty=await page.evaluate(()=>newChild);
+    await card(empty).waitFor();
+    assert.equal(await card(empty).locator(".state").innerText(),"待启动");
+    await f.locator('#counts [data-state=pending]').click();
+    assert.equal(await f.locator('.node').count(),1);
+    await card(empty).locator(".node-detail").click();
+    assert.match(await f.locator("#fields").innerText(),/待启动/);
+    await f.locator("#close").click();
+    await f.locator("#clear-filters").click();
+    await f.locator('#counts [data-state=running]').click();
+    assert.equal(await f.locator('.node').count(),2);
+    await f.locator("#clear-filters").click();
+    await f.locator("#attention").click();
+    assert.equal(await f.locator('.node').count(),1);
+    await f.locator("#attention").click();
+    await f.locator("#fold-done").click();
+    assert.equal(await card(b).count(),0);
+    await f.locator("#fold-done").click();
+    await card(a).locator(".node-fold").click();
+    assert.equal(await card(b).count(),0);
+    await f.locator("#find-task").fill("长度");
+    assert.equal(await f.locator('.node').count(),1);
+    assert.match(await card(b).innerText(),/report.tex/);
+    await f.locator("#clear-filters").click();
+    assert.equal(await card(b).count(),0);
+    await f.locator("#unfold").click();
+    await f.locator("#overlap").click();
+    await f.locator("#overlap").click();
+    assert.equal(await card(a).locator(".node-detail:focus").count(),1);
+    assert.match(await card(a).locator(".card-time").innerText(),/已过/);
+    if(width===420 && process.env.TREE_SHOTS)await page.screenshot({path:path.join(process.env.TREE_SHOTS,"filters-codex.png")});
+    await card(b).locator(".node-detail").click();
+    assert.match(await f.locator("#fields").innerText(),/换算通过/);
+    const scroll=await f.locator("#viewport").evaluate(x=>x.scrollTop);
+    await f.locator("#view-answer").click();
+    await f.locator("#exchange").click();
+    await f.locator("#timeline .exchange-text").first().waitFor();
+    assert.equal(await f.locator("#timeline .exchange-text").count(),3);
+    assert.match(await f.locator("#timeline").innerText(),/向上级提供进度/);
+    assert.equal(await f.locator("#messages").isHidden(),true);
+    if(width===420 && process.env.TREE_SHOTS)await page.screenshot({path:path.join(process.env.TREE_SHOTS,"exchange-codex.png")});
+    await f.locator("#back-to-tree").click();
+    assert.ok(Math.abs((await f.locator("#viewport").evaluate(x=>x.scrollTop))-scroll)<2);
+    assert.equal(await f.locator('body').evaluate(x=>x.scrollWidth<=x.clientWidth+1),true);
+    assert.deepEqual(await page.evaluate(()=>[sent.length,runs.length,queue.length]),[0,0,0]);
+    await finish();
+    console.log("PASS filters, folds, attention, result, conflict, public exchange, scroll",width);
+  }
+  if(process.env.ONLY_TASK_CHECK)return;
+  {
+    const {page,f,card,finish}=await fixture(browser,315,"emptyCard");
+    const id=await page.evaluate(()=>{
+      g.nodes.push({id:newChild,parent:g.focus,independent:true,state:"unknown",task:"",updated:0,
+        route:"/root/tree_123456789012",startRequest:"70000000-0000-4777-8000-000000000008",label:"待启动的子任务"});
+      return newChild;
+    });
+    await card(id).locator(".node-chat").dblclick();
+    await f.locator("#conversation-status").filter({hasText:"启动任务"}).waitFor();
+    assert.equal(await f.locator("#chat-direct").innerText(),"启动任务");
+    await f.locator("#chat-direct").click();
+    assert.equal(await f.locator("#assign-submit").innerText(),"直接启动");
+    await f.locator("#assign-text").fill("核对表 2 的角度单位");
+    await f.locator("#assign-submit").click();
+    await f.locator("#task-receipt").waitFor();
+    assert.deepEqual(await page.evaluate(()=>[runs[0].operation,runs[0].agent_id,runs.length,sent.length,queue.length]),["direct",id,1,0,0]);
+    assert.ok(await page.evaluate(()=>runs[0].initial_request===g.nodes.at(-1).startRequest && runs[0].supervise && runs[0].background && lastSource===g.focus));
+    await finish();
+    console.log("PASS double-click open empty child and send from inside the conversation with no main message");
+  }
+  for(const version of ["first","empty","running","changed","modes"]){
+    const {page,f,card,finish}=await fixture(browser,350,"v4");
+    const id=await page.evaluate(()=>{
+      g.nodes.push({id:newChild,parent:g.nodes[1].id,route:"/root/alpha/tree_700000000000",independent:true,
+        startRequest:"70000000-0000-4777-8000-000000000008",label:"未启动的卡片",state:"unknown",task:"",updated:0});
+      return newChild;
+    });
+    assert.equal(await card(root).locator(".node-direct").innerText(),"发给主聊");
+    assert.equal(await card(a).locator(".node-direct").innerText(),"主聊转交");
+    if(version==="first")await card(root).locator(".node-child").click();
+    else await card(id).locator(".node-direct").click();
+    const draft="只检查表 2 的角度单位";
+    await f.locator("#assign-text").fill(draft);
+    if(version==="modes"){
+      await f.locator('[data-op="spawn"]').click();
+      await page.waitForFunction(()=>lastSource===newChild);
+      await f.locator('[data-op="direct"]').click();
+      await page.waitForFunction(()=>lastSource===g.nodes[1].id);
+      await f.locator("#source-edit").click();
+      await f.locator("#source-all").click();
+    }
+    if(version==="running")await page.evaluate(()=>g.nodes.at(-1).state="running");
+    if(version==="changed")await page.evaluate(()=>g.nodes.at(-1).startRequest="70000000-0000-4777-8000-000000000009");
+    assert.equal(await f.locator("#assign-submit").innerText(),"直接启动");
+    await f.locator("#assign-submit").click();
+    if(["running","changed"].includes(version)){
+      await f.locator("#assign-error").waitFor();
+      assert.equal(await page.evaluate(()=>runs.length),0);
+    }else{
+      await f.locator("#task-receipt").waitFor();
+      const all=await page.evaluate(()=>runs);
+      assert.equal(all.length,1);
+      assert.ok(all[0].supervise && all[0].background);
+      assert.equal(all[0].agent_id,version==="first"?root:id);
+      assert.equal(all[0].operation,version==="first"?"spawn":"direct");
+      assert.equal(all[0].message,draft);
+      if(version==="modes")assert.equal(all[0].reference.sourceId,a);
+    }
+    assert.equal(await page.evaluate(()=>sent.length+queue.length),0);
+    assert.doesNotMatch(html,/创建账号不同|仅发本次指令/);
+    await finish();
+    console.log("PASS single-step local child with verified source and no parent dispatch:",version);
+  }
   const switchChat=page=>page.evaluate(()=>{
     const id="70000000-0000-4777-8000-000000000009";
     g.root=g.focus=id;

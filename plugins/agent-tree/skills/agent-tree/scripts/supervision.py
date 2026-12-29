@@ -593,11 +593,14 @@ def annotate(monitor,graph):
         return
     with ledger(monitor) as db:
         first="first_offered" if any(c[1]=="first_offered" for c in db.execute("pragma table_info(observations)")) else "0"
-        for row in db.execute("""select child,parent,request,access,offered,guided,ended,outcome,
+        for row in db.execute("""select child,parent,request,turn,access,offered,guided,ended,outcome,
                     created,last_id,"""+first+""" as first_sync
                     from observations where child in ("""+",".join("?" for _ in nodes)+")",tuple(nodes)):
             node=nodes.get(row["child"])
             if node and node.get("parent")==row["parent"] and row["request"]==node.get("startRequest"):
+                turn=getattr(monitor,"turns",{}).get(row["child"])
+                if turn and turn!=row["turn"]:
+                    continue
                 node["review"]=dict(access=row["access"],offered=row["offered"],guided=row["guided"],
                                     ended=row["ended"],outcome=row["outcome"],created=row["created"],
                                     firstOffered=row["first_sync"],starting=bool(row["offered"] and not row["last_id"]))

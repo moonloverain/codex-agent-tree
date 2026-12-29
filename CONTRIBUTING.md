@@ -7,6 +7,7 @@
 ```powershell
 python -I -B -X utf8 -m unittest discover -s tests
 node windows/tests/window-recovery.mjs
+node windows/tests/tree-signal.mjs
 ```
 
 安装了 Chrome 和 Playwright 的开发者还可以运行离线界面测试。请让 Node 能通过本地依赖或 `NODE_PATH` 找到 `playwright`。

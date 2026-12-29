@@ -1,12 +1,14 @@
 // Window lifecycle for the local task-tree launcher. Only observe page lifecycle
-// notifications for the explicitly verified Codex instance. No polling while healthy.
+// notifications for the explicitly verified Codex instance. The optional status dot reads local task metadata.
 import {writeFileSync, renameSync, unlinkSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {buildWindowExpression, waitForWindowShell, waitForTreeButtonChange} from './window-ui.mjs';
 
+import {watchTreeSignal} from './tree-signal.mjs';
 const idPattern = /^[A-Za-z0-9._-]{1,200}$/;
 const isShellPage = t => t?.type === 'page' && t.url?.startsWith('app://') &&
   typeof t.targetId === 'string' && idPattern.test(t.targetId);
+const isSidebarPage = t => isShellPage(t) && /^app:\/\/-\/index\.html(?:[?#]|$)/.test(t.url);
 const stateFile = new URL('./window-status.json', import.meta.url);
 const tempFile = new URL('./window-status-' + process.pid + '-codex.tmp', import.meta.url);
 const currentMode = () => 'TreeOnly';
@@ -22,7 +24,7 @@ function report(status) {
 }
 
 export function followWindows({port, browserId, socket = url => new WebSocket(url),
-                              mode = currentMode, save = report, verifyTarget = null}) {
+                              watchSignal = null, mode = currentMode, save = report, verifyTarget = null}) {
   if (!Number.isInteger(port) || port < 1024 || port > 65535 ||
       typeof browserId !== 'string' || !idPattern.test(browserId)) throw Error('Invalid Codex instance');
   const base = '127.0.0.1:' + port;
@@ -30,6 +32,24 @@ export function followWindows({port, browserId, socket = url => new WebSocket(ur
   const browser = socket(browserUrl);
   const windows = new Map();
   let closed = false, ready = false, restored = 0;
+  const scope="location.protocol==='app:' && location.host==='-' && location.pathname==='/index.html' && window===top && window['codex-local-tree-launcher']";
+  const signal=watchSignal?.((key,focus,tone,count)=>{
+    const w=windows.get(key);
+    if(closed || !w?.sidebar || !w.observing || w.ws?.readyState!==1 || w.focus!==focus)return;
+    const expression=scope+"?.setSignal?.(..."+JSON.stringify([focus,tone,count])+")";
+    try{w.ws.send(JSON.stringify({id:5,method:'Runtime.evaluate',params:{expression,returnByValue:true}}));}catch{}
+  });
+  function unselect(w){
+    w.focusTicket=0;
+    if(w.focus)signal?.select(w.id,'');
+    w.focus=null;
+  }
+  function waitFocus(w){
+    if(!signal || !w.sidebar || !w.observing || w.ws?.readyState!==1 || w.focusTicket)return;
+    const expression=scope+"?.waitForFocus?.("+JSON.stringify(w.focus??null)+")";
+    w.focusTicket=--w.ticket;
+    w.ws.send(JSON.stringify({id:w.focusTicket,method:'Runtime.evaluate',params:{expression,awaitPromise:true,returnByValue:true}}));
+  }
   const record = stage => save({stage, port, windows:windows.size,
     attached:[...windows.values()].filter(w=>w.attached).length,
     waitingForShell:[...windows.values()].filter(w=>w.waiting).length,
@@ -39,12 +59,14 @@ export function followWindows({port, browserId, socket = url => new WebSocket(ur
     const w = windows.get(id);
     if (!w) return;
     windows.delete(id);
+    unselect(w);
     clearTimeout(w.timer);
     w.ws?.close();
   }
   function stop(reason = 'closed') {
     if (closed) return;
     closed = true;
+    signal?.close();
     clearTimeout(startup);
     for (const id of [...windows.keys()]) forget(id);
     browser.close();
@@ -66,9 +88,9 @@ export function followWindows({port, browserId, socket = url => new WebSocket(ur
     return pages.some(t => t.id === id && isShellPage({...t,targetId:t.id}) &&
       t.webSocketDebuggerUrl === pageUrl);
   });
-  function observe(id) {
+  function observe(id,sidebar) {
     if (windows.has(id) || closed) return;
-    const w = {ws:null, attached:false, observing:false, timer:null, retries:0, reconnects:0, seq:10};
+    const w = {id,sidebar,ticket:0,ws:null, attached:false, observing:false, timer:null, retries:0, reconnects:0, seq:10};
     const active = () => !closed && windows.get(id) === w;
     windows.set(id,w);
     const url = 'ws://' + base + '/devtools/page/' + id;
@@ -78,6 +100,7 @@ export function followWindows({port, browserId, socket = url => new WebSocket(ur
     }
     function reconnect() {
       if (!active()) return;
+      unselect(w);
       w.attached = w.waiting = w.observing = false;
       if (ready) record('listening');
       if (w.reconnects < 5) later(connect, 240 * (2 ** w.reconnects++));
@@ -104,6 +127,7 @@ export function followWindows({port, browserId, socket = url => new WebSocket(ur
     function watchButton(shown) {
       w.attached = shown;
       w.observing = true;
+      waitFocus(w);
       w.reconnects = w.retries = 0;
       if (shown && w.countRestore) { restored++; w.countRestore = false; }
       record('listening');
@@ -126,9 +150,19 @@ export function followWindows({port, browserId, socket = url => new WebSocket(ur
         ws.onmessage = ({data}) => {
           if (!active() || w.ws !== ws) return;
           const msg = JSON.parse(data);
+          if(w.focusTicket && msg.id===w.focusTicket){
+            w.focusTicket=0;
+            const value=msg.result?.result?.value;
+            if(typeof value!=='string' || value.length>36 || value===w.focus){unselect(w);return;}
+            w.focus=value;
+            signal.select(w.id,value);
+            waitFocus(w);
+            return;
+          }
           if (msg.method === 'Page.domContentEventFired' || msg.method === 'Page.loadEventFired' ||
               (msg.method === 'Page.frameNavigated' && !msg.params.frame.parentId)) {
             w.seq++;
+            unselect(w);
             w.retries = 0;
             w.attached = w.waiting = w.observing = false;
             if (ready) record('listening');
@@ -199,7 +233,7 @@ export function followWindows({port, browserId, socket = url => new WebSocket(ur
       if (windows.has(msg.params.targetId)) stop('unavailable');
     } else if (msg.method === 'Target.targetCreated' || msg.method === 'Target.targetInfoChanged') {
       const t = msg.params.targetInfo;
-      if (isShellPage(t)) observe(t.targetId);
+      if (isShellPage(t)) observe(t.targetId,isSidebarPage(t));
       else if (windows.has(t.targetId)) {
         forget(t.targetId);
         if (ready) record('listening');
@@ -225,7 +259,7 @@ async function sameBrowser(port, browserId) {
 }
 
 export function maintainWindows({port, browserId, ownerPid, save=report, exists=originalProcessExists,
-    matches=sameBrowser, follow=followWindows, delays=[400,1000,2000,4000,8000,15000,30000]}) {
+    matches=sameBrowser, follow=options=>followWindows({...options,watchSignal:watchTreeSignal}), delays=[400,1000,2000,4000,8000,15000,30000]}) {
   if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0 || !Number.isInteger(port) ||
       port < 1024 || port > 65535 || typeof browserId !== 'string' || !idPattern.test(browserId))
     throw Error('Invalid original desktop process');

@@ -60,6 +60,7 @@ READ_CHAT = {
 }
 COMMAND_FIELDS = {
     "request_id":{"type":"string","format":"uuid"},
+    "initial_request":{"type":"string","format":"uuid"},
     "focus":{"type":"string","format":"uuid"},
     "agent_id":{"type":"string","format":"uuid"},
     "operation":{"type":"string","enum":["spawn","direct","report"]},
@@ -298,8 +299,8 @@ def dispatch(method, params):
                 return {"content": [], "_meta": {"agentChat": page, "agentTreeFocus": monitor.focus}}
             graph = snapshot(focus, args.get("event_agent_id"))
             import supervision
-            graph["controls"]={"version":4,"background":True,"queue":bool(commands().cli),"independent":bool(commands().cli),
-                               "supervision":True,"fastNotice":True}
+            graph["controls"]={"version":5,"background":True,"queue":bool(commands().cli),"independent":bool(commands().cli),
+                               "supervision":True,"fastNotice":True,"localTasks":True}
             try:
                 supervision.annotate(monitor_for(str(UUID(focus))),graph)
             except (OSError,ValueError,sqlite3.Error):

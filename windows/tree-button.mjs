@@ -29,7 +29,9 @@ export function installTreeButton() {
   const button = document.createElement('button');
   button.id = key;
   button.type = 'button';
+  let caption='';
   function describe(text = '打开代理任务树') {
+    if(caption && text==='打开代理任务树')text+=' · '+caption;
     button.title = text;
     button.setAttribute('aria-label', text);
   }
@@ -44,12 +46,74 @@ export function installTreeButton() {
   path.setAttribute('stroke','currentColor'); path.setAttribute('stroke-width','1.8');
   path.setAttribute('fill','none'); path.setAttribute('stroke-linejoin','round');
   svg.append(path);
+  const dot=document.createElementNS(svg.namespaceURI,'circle');
+  for(const [name,value] of Object.entries({cx:'19',cy:'5',r:'4.8',stroke:'#24272e','stroke-width':'1.7'}))
+    dot.setAttribute(name,value);
   button.append(svg);
   // Inherit the native toolbar height while keeping a square, icon-only target.
   button.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;width:auto;aspect-ratio:1;min-width:24px;min-height:24px;max-width:32px;max-height:32px;padding:0!important;app-region:no-drag;cursor:pointer';
   const normalStyle=button.style.cssText;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   let disposed = false;
+  let selected='',focusPending,focusObserver;
+  const activeRow='[data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-host-id="local"][data-app-action-sidebar-thread-active="true"]';
+  function focusId(){
+    if(disposed || document.hidden || !button.isConnected || !visible(button))return '';
+    const choices=new Set();
+    for(const row of document.querySelectorAll(activeRow)){
+      if(!row.closest('[data-sidebar-archive-list]') || row.closest('.thread-scroll-container,[inert],[aria-hidden=true]')) continue;
+      const value=(row.dataset.sidebarArchiveThreadId || row.dataset.appActionSidebarThreadId || '').replace(/^local:/,'');
+      if(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(value))choices.add(value);
+    }
+    return choices.size===1?[...choices][0]:'';
+  }
+  function clearSignal(){
+    dot.remove();caption='';delete button.dataset.signal;
+    if(!button.disabled)describe();
+  }
+  function signalFocus(){
+    if(!focusObserver)return;
+    const next=focusId();
+    if(next!==selected){selected=next;clearSignal();}
+    if(focusPending && (disposed || focusPending.before!==next)){
+      const pending=focusPending;
+      focusPending=null;
+      pending.resolve(disposed?null:next);
+    }
+  }
+  function waitForFocus(before){
+    if(disposed)return null;
+    if(!focusObserver){
+      focusObserver=new MutationObserver(records=>{
+        if(records.some(r=>r.type==='attributes' ||
+            (!r.target.closest?.('.thread-scroll-container,[data-turn-key]') &&
+             [...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1 &&
+               (n.matches(activeRow) || n.querySelector(activeRow))))))signalFocus();
+      });
+      focusObserver.observe(document.body,{subtree:true,childList:true,attributes:true,
+        attributeFilter:['data-app-action-sidebar-thread-active','data-app-action-sidebar-thread-id','data-sidebar-archive-thread-id']});
+    }
+    signalFocus();
+    if(before!==selected)return selected;
+    if(!focusPending){
+      const entry={before};
+      entry.promise=new Promise(resolve=>{entry.resolve=resolve;});
+      focusPending=entry;
+    }
+    return focusPending.promise;
+  }
+  function setSignal(focus,tone,count){
+    signalFocus();
+    if(!focus || focus!==selected)return;
+    const styles={waiting:['#ffbc60','待处理'],error:['#ff727d','失败'],running:['#40d5ce','运行中'],done:['#7daaff','刚完成']};
+    if(!Object.hasOwn(styles,tone) || !Number.isInteger(count) || count<1 || count>255)return clearSignal();
+    const [color,label]=styles[tone];
+    caption=count+' 个子代理'+label;
+    if(!button.disabled)describe();
+    dot.setAttribute('fill',color);
+    if(!dot.isConnected)svg.append(dot);
+    button.dataset.signal=tone;
+  }
   async function wait(read, timeout = 2600, current = () => true) {
     const end = Date.now() + timeout;
     while (!disposed && current() && Date.now() < end) {
@@ -152,6 +216,7 @@ export function installTreeButton() {
   let change;
   const isShown = () => !disposed && button.isConnected && visible(button);
   function signalVisibility() {
+    signalFocus();
     if (!change || (!disposed && change.wasShown === isShown())) return;
     const pending = change;
     change = null;
@@ -206,7 +271,7 @@ export function installTreeButton() {
     }
   });
   const attributes = ['aria-label','hidden','aria-hidden','inert','class','style','data-app-shell-workspace-layout-toggle','data-thread-summary-panel-toggle','data-app-shell-header-toolbar'];
-  const visibilityChanged = () => { if (!document.hidden) repair(); };
+  const visibilityChanged = () => { if (!document.hidden) repair(); else signalFocus(); };
   const resized = new ResizeObserver(repair);
   let anchor;
   function mount(next = toolbarAnchor()) {
@@ -255,7 +320,8 @@ export function installTreeButton() {
   window.addEventListener('pageshow', repair);
   window.addEventListener('focus', repair);
   window[key] = {
-    version:8,
+    version:9,
+    waitForFocus,setSignal,
     repair, isShown, waitForChange,
     async refreshPanel() {
       const current = viewGuard();
@@ -274,6 +340,7 @@ export function installTreeButton() {
     dispose() {
       disposed = true;
       signalVisibility();
+      focusObserver?.disconnect();
       observer.disconnect();
       resized.disconnect();
       document.removeEventListener('visibilitychange', visibilityChanged);

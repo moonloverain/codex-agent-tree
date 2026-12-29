@@ -85,6 +85,15 @@ class Cooperation(unittest.TestCase):
         self.change(self.hist,"delete from thread_items where thread_id=?",(self.child,))
         self.addCleanup(sup.close_launch,self.session)
         sup.register(self.m,self.session,self.root,self.request,ref,confirmed_task=task)
+    def test_review_cannot_follow_a_child_into_its_next_turn(self):
+        sup.register(self.m,self.session,self.root,self.request)
+        node=dict(id=self.child,parent=self.root,startRequest=self.request,independent=True)
+        self.m.turns={self.child:uid()}
+        sup.annotate(self.m,dict(nodes=[node]))
+        self.assertNotIn("review",node)
+        self.m.turns[self.child]=self.turn
+        sup.annotate(self.m,dict(nodes=[node]))
+        self.assertIn("review",node)
     def receipt(self):
         with sup.ledger(self.m) as db:
             return db.execute("select * from observations where child=?",(self.child,)).fetchone()

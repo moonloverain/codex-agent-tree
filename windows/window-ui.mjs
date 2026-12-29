@@ -46,7 +46,7 @@ export function buildWindowExpression(mode, {ensure = false} = {}) {
       displayed(el) && /^代理任务树(?: · |$)/.test(el.getAttribute('aria-label') || el.textContent.trim()));
     return {status:'inspected', treeButton:!!shown, instances:buttons.length,
       controller:!!window['codex-local-tree-launcher'], version:window['codex-local-tree-launcher']?.version || 1, layout:!!document.getElementById('codex-local-transcript-width'),
-      placement:shown?.dataset.placement || null,
+      signal:shown?.dataset.signal || null, placement:shown?.dataset.placement || null,
       toolbar:[...document.querySelectorAll('[data-app-shell-workspace-layout-toggle="main"],[data-app-shell-header-toolbar],[role="toolbar"] [data-thread-summary-panel-toggle]')].some(displayed),
       selected:tab?.getAttribute('aria-selected') === 'true', tab:!!tab, visible:!document.hidden,
       buttonWidth:Math.round(box?.width || 0), buttonHeight:Math.round(box?.height || 0),
@@ -57,7 +57,7 @@ export function buildWindowExpression(mode, {ensure = false} = {}) {
       threadView:!!document.querySelector('.thread-scroll-container [data-turn-key]')};
   }
   const upgrade = ${ensure} && !!window['codex-local-tree-launcher'];
-  if (upgrade && window['codex-local-tree-launcher'].version === 8) {
+  if (upgrade && window['codex-local-tree-launcher'].version === 9) {
     window['codex-local-tree-launcher'].repair();
     const treeButton = window['codex-local-tree-launcher'].isShown();
     return {status:'installed',treeButton,waitingForToolbar:!treeButton};

@@ -44,7 +44,7 @@ def installed_fixture(ident):
         return call("tools/call",dict(name=name,arguments=args,_meta=dict(thread_id=ident)),seq)
     try:
         info=call("initialize",dict(protocolVersion="2025-11-25"),1)
-        assert info['serverInfo']['version']=='1.12.0'
+        assert info['serverInfo']['version']=='1.12.1'
         tools=call("tools/list",{},10)["tools"]
         entry=next(t for t in tools if t["name"]=="open_agent_tree_panel")
         uri=entry["_meta"]["ui"]["resourceUri"]
